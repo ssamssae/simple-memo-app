@@ -1,0 +1,27 @@
+html, body, #root { margin: 0; min-height: 100%; background: #fff }
+/* 아래 고정 단추 자리 + 아래 안전 영역(TDSMobileAITProvider 가 body 에 채우는 --toss-safe-area-bottom). */
+.screen { padding-bottom: calc(112px + var(--toss-safe-area-bottom, 0px)) }
+button:focus:not(:focus-visible) { outline: none }
+
+/* 목록·휴지통 머리: 「메모 N개」 왼쪽, 휴지통 글자 단추 오른쪽 */
+.list-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 22px 24px 12px }
+.search-wrap { padding: 0 8px 4px }
+.search-empty { padding: 24px }
+/* 별 단추: 손가락 닿는 칸 44px(grey200 별은 꺼짐, 대표 색 별은 켜짐 — Star.tsx) */
+.star-button { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-right: -10px; padding: 0; border: 0; background: none; cursor: pointer }
+
+/* 처음 화면(메모 0개): 큰 「메」 판(대표 색 옅은 바탕 #F1EDFF = 보라 8%) */
+.empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 104px 32px 0 }
+.empty-badge { width: 88px; height: 88px; border-radius: 26px; background: #f1edff; font-size: 44px; font-weight: 700; display: flex; align-items: center; justify-content: center; margin-bottom: 16px }
+.empty-sub { margin-bottom: 8px }
+
+/* 쓰기: 머리 시각 줄 · 큰 글 칸(테두리 없음, 18px) */
+.edit-meta { padding: 20px 24px 0 }
+.edit-saved { display: inline-block; margin-left: 8px }
+.edit-area { display: block; box-sizing: border-box; width: 100%; min-height: 60vh; padding: 10px 24px 24px; border: 0; outline: none; resize: none; font: inherit; font-size: 18px; line-height: 1.65; color: #191f28; background: transparent; -webkit-appearance: none }
+.edit-area::placeholder { color: #b0b8c1 }
+
+/* 휴지통 */
+.trash-sub { padding: 0 24px 8px }
+.trash-actions { display: inline-flex; gap: 4px }
+.state-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 50vh; padding: 0 24px; text-align: center }
