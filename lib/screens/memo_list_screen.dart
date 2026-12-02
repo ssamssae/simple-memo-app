@@ -251,9 +251,9 @@ class MemoListScreenState extends State<MemoListScreen>
       final memos = await MemoStorage.loadMemos();
       // 고아 정리는 프로세스당 1회만 시도한다 — 플래그는 이 첫 패스에서 항상 세팅해
       // 이후 resume 으로 미뤄지지 않게 하고, 그 안에서만 참조 목록이 비어 있으면
-      // 건너뛴다. loadMemos 는 실패를 빈 목록으로 삼키므로(prefs 일시 오류·JSON
-      // 파싱 실패) 빈 목록 = 「메모 0개」와 구분이 안 되고, 그 상태에서 돌리면
-      // 1일 넘은 첨부 전부가 지워진다 (Task 3 리뷰 지적).
+      // 건너뛴다. loadMemos 는 읽기 실패 때도 빈 목록을 돌려주므로(실패는
+      // MemoStorage.readFailed 로 따로 알린다, T-261202-105) 빈 목록 = 「메모 0개」와
+      // 구분이 안 되고, 그 상태에서 돌리면 1일 넘은 첨부 전부가 지워진다 (Task 3 리뷰 지적).
       final store = AttachmentStore.maybeInstance;
       if (store != null && !_orphanSweepDone) {
         _orphanSweepDone = true;
@@ -273,6 +273,7 @@ class MemoListScreenState extends State<MemoListScreen>
         _ensureGroupOrder();
         _isLoading = false;
       });
+      if (MemoStorage.readFailed.value) _showReadFailedNotice();
     } catch (e) {
       debugPrint('[_loadMemos] $e');
       if (!mounted) return;
@@ -293,7 +294,39 @@ class MemoListScreenState extends State<MemoListScreen>
   }
 
   Future<void> _saveMemos() async {
-    await MemoStorage.saveMemos(_memos);
+    final saved = await MemoStorage.saveMemos(_memos);
+    // 저장값을 읽지 못해 저장이 막혔다 — 저장된 줄 알지 않게 알린다 (T-261202-105).
+    if (!saved && MemoStorage.readFailed.value && mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(AppStrings.of(context).memoReadFailedSaveBlocked),
+        ),
+      );
+    }
+  }
+
+  // 저장된 메모를 읽지 못했을 때 한 번 안내한다. 저장은 MemoStorage 가 막는다.
+  bool _readFailedNoticeShown = false;
+
+  void _showReadFailedNotice() {
+    if (_readFailedNoticeShown || !mounted) return;
+    _readFailedNoticeShown = true;
+    final strings = AppStrings.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.memoReadFailedTitle),
+        content: Text(strings.memoReadFailedBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(strings.memoReadFailedOk),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _maybeRequestReviewAfterMemoSaved() async {
@@ -395,8 +428,16 @@ class MemoListScreenState extends State<MemoListScreen>
       context,
       MaterialPageRoute(
         builder: (_) => MemoEditScreen(
+          // 편집 화면은 쓰는 도중에도 자동 저장한다(T-261202-105) — 같은 새 메모가 여러 번
+          // 올 수 있으니 처음 한 번만 끼워 넣고, 그다음부터는 그 자리를 고친다.
           onSave: (newMemo) {
             if (!mounted) return;
+            final existing = _memos.indexWhere((m) => m.id == newMemo.id);
+            if (existing != -1) {
+              setState(() => _memos[existing] = newMemo);
+              _saveMemos();
+              return;
+            }
             setState(() {
               final firstNormalIndex = _memos.indexWhere((m) => !m.isFavorite);
               if (firstNormalIndex == -1) {
@@ -408,6 +449,12 @@ class MemoListScreenState extends State<MemoListScreen>
             unawaited(
               _saveMemos().then((_) => _maybeRequestReviewAfterMemoSaved()),
             );
+          },
+          // 자동 저장된 새 메모를 다 지우고 나가면 그 메모를 거둔다.
+          onDiscardNew: (memoId) {
+            if (!mounted) return;
+            setState(() => _memos.removeWhere((m) => m.id == memoId));
+            _saveMemos();
           },
         ),
       ),

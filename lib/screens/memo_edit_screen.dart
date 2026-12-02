@@ -24,14 +24,23 @@ import '../features/memos/widgets/checklist_marker_targets.dart';
 
 class MemoEditScreen extends StatefulWidget {
   final Memo? memo;
+  /// 저장 콜백. 쓰는 도중 자동 저장(T-261202-105)으로 같은 메모(같은 id)가 여러 번 올 수
+  /// 있다 — 받는 쪽은 id 로 찾아 고쳐야 한다. 취소하면 열 때의 메모가 다시 온다.
   final ValueChanged<Memo>? onSave;
+
+  /// 자동 저장해 둔 새 메모를 다 지우고 나갔을 때, 그 메모 id 로 불린다.
+  final ValueChanged<String>? onDiscardNew;
   // 테스트 주입용. null 이면 AttachmentService.production() 을 첫 사용 시 조립한다.
   final AttachmentService? attachmentService;
+
+  /// 글을 쓰다 이만큼 쉬면 자동 저장한다.
+  static const Duration autoSaveDelay = Duration(milliseconds: 1500);
 
   const MemoEditScreen({
     super.key,
     this.memo,
     this.onSave,
+    this.onDiscardNew,
     this.attachmentService,
   });
 
@@ -39,7 +48,11 @@ class MemoEditScreen extends StatefulWidget {
   State<MemoEditScreen> createState() => _MemoEditScreenState();
 }
 
-class _MemoEditScreenState extends State<MemoEditScreen> {
+class _MemoEditScreenState extends State<MemoEditScreen>
+    with WidgetsBindingObserver {
+  // 자동 저장 (T-261202-105): 쉬는 동안 기다리는 타이머와, 이번에 마지막으로 넘긴 메모.
+  Timer? _autoSaveTimer;
+  Memo? _autoSaved;
   late final TextEditingController _contentController;
   final GlobalKey _contentFieldKey = GlobalKey();
   final UndoHistoryController _undoController = UndoHistoryController();
@@ -106,6 +119,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       text: widget.memo?.content ?? '',
     );
     _contentController.addListener(_clampSelectionTrailingNewline);
+    _contentController.addListener(_scheduleAutoSave);
+    WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb && (Platform.isIOS || Platform.isAndroid)) {
       _accelSub = accelerometerEventStream(
         samplingPeriod: const Duration(milliseconds: 60),
@@ -115,7 +130,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoSaveTimer?.cancel();
     _accelSub?.cancel();
+    _contentController.removeListener(_scheduleAutoSave);
     _contentController.removeListener(_clampSelectionTrailingNewline);
     _contentController.dispose();
     _contentScrollController.dispose();
@@ -276,8 +294,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     // 본문이 비어도 사진이 있으면 저장 대상 (사진만 있는 메모 허용, 제목은 untitledMemo 폴백).
     if (content.isEmpty && images.isEmpty) return null;
 
-    if (_isEditing && widget.memo != null) {
-      return widget.memo!.copyWith(
+    // 자동 저장한 적이 있으면 그 메모(같은 id)를 이어서 고친다 — 새 메모가 여러 개로 갈라지지 않게.
+    final base = _autoSaved ?? (_isEditing ? widget.memo : null);
+    if (base != null) {
+      return base.copyWith(
         content: content,
         updatedAt: DateTime.now(),
         imageFiles: images,
@@ -304,25 +324,98 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
     unawaited(_store?.delete(added) ?? Future<void>.value());
   }
 
-  // 열어 보기만 한 기존 메모. 저장 결과가 지금과 같으면 고친 것으로 다루지 않는다 —
+  // 마지막으로 저장소에 넘긴 모습과 지금이 같으면 고친 것으로 다루지 않는다 —
   // 취소 확인창을 생략하고, 수정 시각(검색 순위·백업 병합 기준)을 바꾸지 않는다.
+  // 기준은 자동 저장본, 없으면 열 때의 메모다. 열어 보기만 한 메모는 그대로 「안 고침」.
   // 본문은 저장 때와 같은 정규화로 비교한다: 라인 끝 공백 정리(T-260718-021)는 저장 대상이다.
   bool get _isUnchangedEdit {
+    final base = _autoSaved ?? widget.memo;
+    if (base == null) return false;
+    if (_normalizeContent(_contentController.text) != base.content) {
+      return false;
+    }
+    if (_autoSaved == null) {
+      return _pendingAdded.isEmpty && _pendingRemoved.isEmpty;
+    }
+    return listEquals(_imageFiles, base.imageFiles);
+  }
+
+  // --- 자동 저장 (T-261202-105) ---
+  // 예전에는 「뒤로」·「저장」·뒤로 가기 때만 저장해서, 쓰는 도중 앱이 정리되면 글이 통째로
+  // 사라졌다. 이제는 글을 쓰다 [autoSaveDelay] 만큼 쉬면 저장하고, 앱이 뒤로 갈 때
+  // (inactive/hidden/paused/detached) 바로 저장한다. 저장은 늘 onSave 콜백으로 넘긴다.
+  void _scheduleAutoSave() {
+    if (_popHandled) return;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    if (_isUnchangedEdit) return;
+    _autoSaveTimer = Timer(MemoEditScreen.autoSaveDelay, _autoSaveNow);
+  }
+
+  void _autoSaveNow() {
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    if (!mounted || _popHandled || _isUnchangedEdit) return;
+    // 비어 있으면 쓰지 않는다 — 빈 메모를 만들거나 기존 메모를 비워 두지 않게.
+    final memo = _buildMemo();
+    if (memo == null) return;
+    _autoSaved = memo;
+    // 사진 대기 목록은 건드리지 않는다: 취소하면 원래 메모로 되돌리고 이번에 더한 사진을
+    // 지워야 하고, 뺀 사진은 「저장」·나가기 때 지운다.
+    widget.onSave?.call(memo);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _autoSaveNow();
+      case AppLifecycleState.resumed:
+        break;
+    }
+  }
+
+  // 자동 저장해 둔 것을 없던 일로 한다: 기존 메모는 열 때 모습으로, 새 메모는 거둔다.
+  void _revertAutoSave() {
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    final saved = _autoSaved;
+    if (saved == null) return;
+    _autoSaved = null;
     final original = widget.memo;
-    return original != null &&
-        _normalizeContent(_contentController.text) == original.content &&
-        _pendingAdded.isEmpty &&
-        _pendingRemoved.isEmpty;
+    if (original != null) {
+      widget.onSave?.call(original);
+    } else {
+      widget.onDiscardNew?.call(saved.id);
+    }
   }
 
   void _dispatchSave() {
-    if (_isUnchangedEdit) return;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    if (_isUnchangedEdit) {
+      // 자동 저장본이 이미 지금 모습이다 — 사진 정리만 마저 한다.
+      if (_autoSaved != null) {
+        _commitPendingRemovals();
+        _pendingAdded.clear();
+      }
+      return;
+    }
     final memo = _buildMemo();
     if (memo != null) {
+      // 이 뒤의 저장도 같은 메모(같은 id)를 고치게 기준을 남긴다.
+      _autoSaved = memo;
       widget.onSave?.call(memo);
       _commitPendingRemovals();
       // 저장된 메모가 참조하는 파일 — 이후 취소가 지우면 안 된다.
       _pendingAdded.clear();
+    } else if (_autoSaved != null) {
+      // 다 지우고 나간다 — 쓰는 도중 남긴 자동 저장본을 되돌린다(예전처럼 저장 안 함).
+      _revertAutoSave();
+      _discardPendingAdded();
     }
   }
 
@@ -333,23 +426,14 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   void _saveMemo() {
-    if (_isUnchangedEdit) {
-      _popHandled = true;
-      Navigator.pop(context);
-      return;
-    }
-    final memo = _buildMemo();
-    if (memo == null) {
+    if (!_isUnchangedEdit && _buildMemo() == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppStrings.of(context).enterContent)),
       );
       return;
     }
     _popHandled = true;
-    widget.onSave?.call(memo);
-    _commitPendingRemovals();
-    // 저장된 메모가 참조하는 파일 — 이후 취소가 지우면 안 된다.
-    _pendingAdded.clear();
+    _dispatchSave();
     Navigator.pop(context);
   }
 
@@ -447,7 +531,8 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   }
 
   Future<void> _cancelEdit() async {
-    if (_isUnchangedEdit) {
+    // 자동 저장해 둔 게 있으면 지금 모습이 그것과 같아도 「고친 메모」다 — 취소는 되돌린다.
+    if (_autoSaved == null && _isUnchangedEdit) {
       _popHandled = true;
       Navigator.pop(context);
       return;
@@ -471,8 +556,10 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    _discardPendingAdded();
     _popHandled = true;
+    // 쓰는 도중 자동 저장한 것을 열 때 모습으로 되돌린다 (T-261202-105).
+    _revertAutoSave();
+    _discardPendingAdded();
     Navigator.pop(context);
   }
 
@@ -567,6 +654,7 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       case AttachFailed():
         _snack(strings.photoAttachFailed);
     }
+    _scheduleAutoSave();
     // 취소든 성공이든 피커에서 돌아오면 바로 이어서 타이핑할 수 있게 키보드 복귀.
     _refocusEditor();
   }
@@ -583,14 +671,22 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
   // 기존 파일은 저장 시점까지 보류 (취소하면 복귀).
   void _removePhoto(String fileName) {
     if (!_imageFiles.contains(fileName)) return;
+    // 자동 저장본이 이미 가리키는 사진은 바로 지우지 않는다 — 다음 저장 전에 앱이 꺼지면
+    // 저장된 메모가 없는 파일을 가리키게 된다. 「저장」·나가기 때 지운다 (T-261202-105).
+    final referencedBySaved =
+        _autoSaved?.imageFiles.contains(fileName) ?? false;
     setState(() {
       _imageFiles.remove(fileName);
-      if (_pendingAdded.remove(fileName)) {
+      if (referencedBySaved) {
+        _pendingAdded.remove(fileName);
+        _pendingRemoved.add(fileName);
+      } else if (_pendingAdded.remove(fileName)) {
         unawaited(_store?.delete([fileName]) ?? Future<void>.value());
       } else {
         _pendingRemoved.add(fileName);
       }
     });
+    _scheduleAutoSave();
   }
 
   /// 썸네일 길게 누르기 → 「갤러리에 저장 / 삭제 / 취소」 시트.
@@ -811,6 +907,9 @@ class _MemoEditScreenState extends State<MemoEditScreen> {
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) return;
         if (_popHandled) return;
+        // 시스템 뒤로가기로 나간다 — 화면이 사라지는 동안 앱이 뒤로 가도 다시 저장하지 않게
+        // 먼저 막는다(같은 새 메모가 두 개 생기던 것, 아테나 검수 12/02).
+        _popHandled = true;
         _dispatchSave();
       },
       child: Scaffold(
