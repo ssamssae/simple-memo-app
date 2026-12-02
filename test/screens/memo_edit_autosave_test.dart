@@ -120,6 +120,21 @@ void main() {
     expect(saved.map((m) => m.id).toSet(), hasLength(1));
   });
 
+  testWidgets('새 메모를 시스템 뒤로가기로 나가는 도중 앱이 뒤로 가도 메모는 하나다', (tester) async {
+    // 아테나 검수 12/02 재현: 1.5초 전 시스템 뒤로가기 → 0.3초 안에 홈으로 → 같은 메모 2개.
+    final saved = <Memo>[];
+    await pumpEditor(tester, onSave: saved.add);
+
+    await tester.enterText(find.byType(TextField), '급한 메모');
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 100));
+    setLifecycle(tester, AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+
+    expect(saved.map((m) => m.content), ['급한 메모']);
+    expect(saved.map((m) => m.id).toSet(), hasLength(1));
+  });
+
   for (final state in [
     AppLifecycleState.inactive,
     AppLifecycleState.hidden,

@@ -406,6 +406,8 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     }
     final memo = _buildMemo();
     if (memo != null) {
+      // 이 뒤의 저장도 같은 메모(같은 id)를 고치게 기준을 남긴다.
+      _autoSaved = memo;
       widget.onSave?.call(memo);
       _commitPendingRemovals();
       // 저장된 메모가 참조하는 파일 — 이후 취소가 지우면 안 된다.
@@ -905,6 +907,9 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) return;
         if (_popHandled) return;
+        // 시스템 뒤로가기로 나간다 — 화면이 사라지는 동안 앱이 뒤로 가도 다시 저장하지 않게
+        // 먼저 막는다(같은 새 메모가 두 개 생기던 것, 아테나 검수 12/02).
+        _popHandled = true;
         _dispatchSave();
       },
       child: Scaffold(
