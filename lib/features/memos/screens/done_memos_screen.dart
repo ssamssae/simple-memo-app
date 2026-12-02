@@ -224,8 +224,11 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
         builder: (_) => MemoEditScreen(
           memo: memo,
           // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
-          onSave: (updated) => saving = _mutate(
-            (all) => [for (final m in all) m.id == updated.id ? updated : m],
+          // 자동 저장(T-261202-105)으로 여러 번 올 수 있다 — 앞 저장이 끝난 뒤 차례로 쓴다.
+          onSave: (updated) => saving = (saving ?? Future<void>.value()).then(
+            (_) => _mutate(
+              (all) => [for (final m in all) m.id == updated.id ? updated : m],
+            ),
           ),
         ),
       ),

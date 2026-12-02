@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../features/memos/services/attachment_store.dart';
 import '../features/memos/services/todo_memo_migration.dart';
@@ -10,6 +13,25 @@ import 'snapshot_store.dart';
 class MemoStorage {
   static const _key = 'memos';
 
+  /// 읽지 못한 원본 저장값을 따로 두는 곳 (T-261202-105). 같은 이름의 파일도
+  /// 앱 문서 폴더에 남긴다(파일을 쓸 수 있을 때만).
+  static const backupKey = 'memos.bak';
+  static const backupFileName = 'memos.bak';
+
+  /// 저장된 메모를 읽지 못했다 — 목록 화면이 듣고 사용자에게 안내한다.
+  /// 한 번 켜지면 앱을 다시 켤 때까지 그대로다(그동안 저장도 막힌다).
+  static final ValueNotifier<bool> readFailed = ValueNotifier<bool>(false);
+
+  // 읽기에 실패한 prefs 인스턴스. 앱에서는 프로세스당 하나뿐이라 「앱을 다시 켤 때까지」
+  // 저장을 막는다. 시험은 setMockInitialValues 로 새 인스턴스를 받으므로 시험끼리 번지지 않는다.
+  // 한 번 실패한 뒤 다시 읽기에 성공해도 풀지 않는다 — 실패 때 빈 목록을 받은 화면이
+  // 아직 그 빈 목록을 들고 있을 수 있어서다.
+  static SharedPreferences? _failedIn;
+  static bool _failedWithoutPrefs = false;
+
+  static bool _isBlocked(SharedPreferences? prefs) =>
+      _failedWithoutPrefs || (prefs != null && identical(prefs, _failedIn));
+
   static Future<List<Memo>> loadMemos({bool throwOnError = false}) async {
     // 옛 할 일 탭의 할 일을 처음 한 번 메모로 옮긴다 (T-261113-024). 모든 화면이
     // 이 길로 메모를 읽으므로 여기서 하면 어느 화면이 먼저 열려도 빠짐이 없다.
@@ -18,26 +40,100 @@ class MemoStorage {
     } catch (e) {
       debugPrint('[MemoStorage.loadMemos] todo migration: $e');
     }
+    SharedPreferences? prefs;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      prefs = await SharedPreferences.getInstance();
+      if (!_isBlocked(prefs)) readFailed.value = false;
       final data = prefs.getString(_key);
       if (data == null || data.isEmpty) return [];
-      if (throwOnError) {
-        final decoded = jsonDecode(data);
-        if (decoded is! List || decoded.any((row) => row is! Map<String, dynamic>)) {
-          throw const FormatException('Could not read existing memos');
-        }
-      }
-      return Memo.decodeList(data);
+      return _decodeStrict(data);
     } catch (e) {
+      // 예전에는 여기서 조용히 빈 목록을 돌려줬다. 그 빈 목록에 메모 하나를 더해
+      // 저장하면 기존 메모 전부가 [새 메모 1개]로 덮였다 (T-261202-105).
+      // 이제는 실패를 기록해 저장을 막고, 원본을 따로 보관한다.
+      debugPrint('[MemoStorage.loadMemos] read failed: $e');
+      await _recordReadFailure(prefs);
       if (throwOnError) rethrow;
       return [];
+    }
+  }
+
+  // 목록이 아니거나 줄 하나라도 메모 모양이 아니면 실패로 본다 —
+  // 조용히 건너뛰면 그 줄이 다음 저장 때 사라진다.
+  static List<Memo> _decodeStrict(String data) {
+    final decoded = jsonDecode(data);
+    if (decoded is! List) {
+      throw const FormatException('Could not read existing memos');
+    }
+    return [
+      for (final row in decoded)
+        if (row is Map<String, dynamic>)
+          Memo.fromJson(row)
+        else
+          throw const FormatException('Could not read existing memos'),
+    ];
+  }
+
+  static Future<void> _recordReadFailure(SharedPreferences? prefs) async {
+    if (prefs == null) {
+      _failedWithoutPrefs = true;
+    } else {
+      _failedIn = prefs;
+    }
+    readFailed.value = true;
+    if (prefs == null) return;
+    final Object? raw;
+    try {
+      raw = prefs.get(_key);
+    } catch (e) {
+      debugPrint('[MemoStorage] backup read: $e');
+      return;
+    }
+    if (raw == null) return;
+    final text = raw is String ? raw : raw.toString();
+    try {
+      // 먼저 남긴 보관본은 덮지 않는다. 내용이 다르면 시각을 붙인 이름으로 하나 더 둔다.
+      final existing = prefs.getString(backupKey);
+      if (existing == null) {
+        await prefs.setString(backupKey, text);
+      } else if (existing != text) {
+        await prefs.setString(
+          '$backupKey.${DateTime.now().millisecondsSinceEpoch}',
+          text,
+        );
+      }
+    } catch (e) {
+      debugPrint('[MemoStorage] backup prefs: $e');
+    }
+    // 파일 보관본은 기다리지 않는다 — 읽기 결과(빈 목록·실패 표시)가 파일 쓰기에 묶이지 않게.
+    unawaited(_writeBackupFile(text));
+  }
+
+  static Future<void> _writeBackupFile(String text) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      var file = File('${dir.path}/$backupFileName');
+      if (await file.exists()) {
+        if (await file.readAsString() == text) return;
+        file = File(
+          '${dir.path}/memos.${DateTime.now().millisecondsSinceEpoch}.bak',
+        );
+      }
+      await file.writeAsString(text, flush: true);
+    } catch (e) {
+      // 시험 환경 등 파일을 못 쓰는 곳 — prefs 보관본은 이미 남겼다.
+      debugPrint('[MemoStorage] backup file: $e');
     }
   }
 
   static Future<bool> saveMemos(List<Memo> memos) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_isBlocked(prefs)) {
+        // 읽지 못한 메모를 지금 들고 있는 목록으로 덮지 않는다 (T-261202-105).
+        debugPrint('[MemoStorage.saveMemos] blocked: stored memos unreadable');
+        return false;
+      }
       return await prefs.setString(_key, Memo.encodeList(memos));
     } catch (e) {
       // 저장 실패 시 크래시 방지 — 다음 저장 시 재시도됨

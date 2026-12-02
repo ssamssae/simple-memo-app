@@ -315,6 +315,16 @@ class AppStrings {
       ? "You'll choose a Google account again on your next Drive backup or restore."
       : '다음 Drive 백업·복원 때 Google 계정을 다시 골라요.';
 
+  // 저장된 메모를 읽지 못했을 때 (T-261202-105). 새 문구는 한국어로만 둔다(과제 규칙).
+  String get memoReadFailedTitle => '메모를 불러오지 못했어요';
+  String get memoReadFailedBody =>
+      '저장된 메모를 읽는 중에 문제가 생겼어요.\n'
+      '기존 메모가 지워지지 않도록 원본을 따로 보관해 두었고, 지금은 저장을 잠시 멈췄어요.\n'
+      '앱을 완전히 닫았다가 다시 열어 주세요. 그래도 같으면 「피드백 보내기」로 알려 주세요.';
+  String get memoReadFailedSaveBlocked =>
+      '메모를 불러오지 못해 지금은 저장하지 않았어요. 앱을 다시 열어 주세요.';
+  String get memoReadFailedOk => '확인';
+
   // 메모 편집 화면
   String get redo => isEnglish ? 'Redo' : '다시실행';
   String get undoAction => isEnglish ? 'Undo' : '실행취소';
