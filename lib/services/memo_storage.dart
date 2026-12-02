@@ -94,9 +94,14 @@ class MemoStorage {
     try {
       // 먼저 남긴 보관본은 덮지 않는다. 내용이 다르면 시각을 붙인 이름으로 하나 더 둔다.
       final existing = prefs.getString(backupKey);
+      // 같은 내용이 이미 어느 보관본(기본·시각 붙은 것)에든 있으면 또 만들지 않는다.
+      final alreadyKept = prefs
+          .getKeys()
+          .where((k) => k == backupKey || k.startsWith('$backupKey.'))
+          .any((k) => prefs.getString(k) == text);
       if (existing == null) {
         await prefs.setString(backupKey, text);
-      } else if (existing != text) {
+      } else if (!alreadyKept) {
         await prefs.setString(
           '$backupKey.${DateTime.now().millisecondsSinceEpoch}',
           text,

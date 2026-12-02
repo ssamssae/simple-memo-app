@@ -47,12 +47,38 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  // Flutter 는 앱 상태를 한 칸씩만 옮기게 막는다
+  // (resumed ↔ inactive ↔ hidden ↔ paused → detached, detached → resumed).
+  // 그래서 지금 상태에서 목표 상태까지 차례로 밟는다.
+  const order = <AppLifecycleState>[
+    AppLifecycleState.resumed,
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.detached,
+  ];
+
+  void walkLifecycle(WidgetsBinding binding, AppLifecycleState target) {
+    var current = binding.lifecycleState ?? AppLifecycleState.resumed;
+    if (current == target) return;
+    if (current == AppLifecycleState.detached) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      current = AppLifecycleState.resumed;
+      if (current == target) return;
+    }
+    final from = order.indexOf(current);
+    final to = order.indexOf(target);
+    final step = to > from ? 1 : -1;
+    for (var i = from + step; step > 0 ? i <= to : i >= to; i += step) {
+      binding.handleAppLifecycleStateChanged(order[i]);
+    }
+  }
+
   void setLifecycle(WidgetTester tester, AppLifecycleState state) =>
-      tester.binding.handleAppLifecycleStateChanged(state);
+      walkLifecycle(tester.binding, state);
 
   tearDown(() {
-    TestWidgetsFlutterBinding.instance
-        .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    walkLifecycle(TestWidgetsFlutterBinding.instance, AppLifecycleState.resumed);
   });
 
   testWidgets('글을 쓰다 1.5초 쉬면 저장한다 — 쉬기 전에는 저장하지 않는다', (tester) async {
