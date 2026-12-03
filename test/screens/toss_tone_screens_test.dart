@@ -77,7 +77,12 @@ void main() {
 
     expect(hasTossCard(tester), isTrue);
     expect(find.text('저장'), findsOneWidget);
+    // 「저장」은 보라 면을 꽉 채운 단추다 — 글자는 그 면 위 색 (T-261203-143).
     final save = tester.widget<Text>(find.text('저장'));
-    expect(save.style?.color, AppPalette.light.accent);
+    expect(save.style?.color, AppPalette.light.onAccent);
+    final box = tester.widget<Container>(
+      find.byKey(const ValueKey('memo-edit-save')),
+    );
+    expect((box.decoration as BoxDecoration).color, AppPalette.light.accent);
   });
 }

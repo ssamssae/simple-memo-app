@@ -273,7 +273,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(MemoEditScreen), findsOneWidget);
       await tester.enterText(find.byType(TextField), '끝낸 일 고침');
-      await tester.tap(find.text('뒤로'));
+      await tester.tap(find.byTooltip('뒤로'));
       await tester.pumpAndSettle();
       final saved = (await stored()).single;
       expect(saved.content, '끝낸 일 고침');

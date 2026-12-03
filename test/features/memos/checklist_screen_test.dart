@@ -160,7 +160,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey<String>('checklist-mark-0')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
 
     expect(saved, isNotNull);
@@ -183,7 +183,7 @@ void main() {
       onSave: (value) => saved = value,
     );
 
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
 
     expect(saved!.content, '$open milk\n$open');

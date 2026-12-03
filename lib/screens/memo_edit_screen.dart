@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:sensors_plus/sensors_plus.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/memo.dart';
 import '../services/settings_service.dart';
@@ -67,9 +66,6 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   // 나오지 않는 이슈」). 피커 액티비티가 IME 를 내리지만 포커스는 남아 있어
   // requestFocus 만으론 no-op — unfocus 후 다음 프레임에 다시 잡는다.
   final FocusNode _contentFocusNode = FocusNode();
-  StreamSubscription<AccelerometerEvent>? _accelSub;
-  DateTime _lastShakeAt = DateTime.fromMillisecondsSinceEpoch(0);
-  bool _shakeDialogOpen = false;
   bool _photoSheetOpen = false;
   bool _isEditing = false;
   bool _popHandled = false;
@@ -88,9 +84,6 @@ class _MemoEditScreenState extends State<MemoEditScreen>
 
   AttachmentStore? get _store =>
       widget.attachmentService?.store ?? AttachmentStore.maybeInstance;
-
-  static const double _shakeThreshold = 18.0;
-  static const Duration _shakeCooldown = Duration(milliseconds: 1500);
 
   // 「사진 추가」 떠 있는 버튼(small FAB 의 48px 터치 영역)이 본문 오른쪽 아래를 덮는다.
   // 끝 여백으로 마지막 줄을, 커서 아래 여백(기본 20)으로 커서를 버튼 위로 올린다.
@@ -121,18 +114,14 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     _contentController.addListener(_clampSelectionTrailingNewline);
     _contentController.addListener(_scheduleAutoSave);
     WidgetsBinding.instance.addObserver(this);
-    if (!kIsWeb && (Platform.isIOS || Platform.isAndroid)) {
-      _accelSub = accelerometerEventStream(
-        samplingPeriod: const Duration(milliseconds: 60),
-      ).listen(_onAccel);
-    }
+    // 「흔들어서 되돌리기」는 없앴다 (T-261203-143): 위 막대의 되돌리기·다시실행과 같은 일이고,
+    // 안드로이드에서도 아이폰 모양 창이 떴고, 폰을 들고 걷다가 잘못 뜰 수 있었다.
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
-    _accelSub?.cancel();
     _contentController.removeListener(_scheduleAutoSave);
     _contentController.removeListener(_clampSelectionTrailingNewline);
     _contentController.dispose();
@@ -221,63 +210,6 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       selection: TextSelection(baseOffset: newBase, extentOffset: newExt),
     );
     _isClampingSelection = false;
-  }
-
-  void _onAccel(AccelerometerEvent e) {
-    final magnitude = math.sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
-    final netForce = (magnitude - 9.8).abs();
-    if (netForce < _shakeThreshold) return;
-    final now = DateTime.now();
-    if (now.difference(_lastShakeAt) < _shakeCooldown) return;
-    _lastShakeAt = now;
-    _promptUndoRedo();
-  }
-
-  Future<void> _promptUndoRedo() async {
-    if (!mounted || _shakeDialogOpen) return;
-    final value = _undoController.value;
-    if (!value.canUndo && !value.canRedo) return;
-    _shakeDialogOpen = true;
-    final showRedoOnly = value.canRedo;
-    try {
-      await showCupertinoDialog<void>(
-        context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: Text(
-            showRedoOnly
-                ? AppStrings.of(context).redo
-                : AppStrings.of(context).undoAction,
-          ),
-          content: Text(AppStrings.of(context).whichAction),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(AppStrings.of(context).cancel),
-            ),
-            if (showRedoOnly)
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _undoController.redo();
-                },
-                child: Text(AppStrings.of(context).redo),
-              )
-            else if (value.canUndo)
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _undoController.undo();
-                },
-                child: Text(AppStrings.of(context).undoAction),
-              ),
-          ],
-        ),
-      );
-    } finally {
-      _shakeDialogOpen = false;
-    }
   }
 
   // 라인 끝 잔여 공백(space/tab/CR)은 보이지 않는데도 탭 커서가 그 "중간"에
@@ -575,7 +507,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       _snack(strings.photoLimitReached);
       return;
     }
-    // 더블탭 등으로 시트가 겹쳐 뜨는 것을 막는다 (_shakeDialogOpen 과 같은 패턴).
+    // 더블탭 등으로 시트가 겹쳐 뜨는 것을 막는다.
     if (_photoSheetOpen) return;
     _photoSheetOpen = true;
     final _PhotoSource? source;
@@ -881,6 +813,40 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     );
   }
 
+  // 편집 화면의 핵심 동작 「저장」 — 보라(다크는 크림) 면을 꽉 채운 단추 하나 (T-261203-143).
+  Widget _filledSaveButton(AppPalette palette) {
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        onTap: _saveMemo,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          key: const ValueKey('memo-edit-save'),
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: palette.accent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          // Container 의 alignment 는 위 막대 높이(56)까지 늘어난다 → 글자 크기로 선 Center 로 가운데 둔다.
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              AppStrings.of(context).save,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: palette.onAccent,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final titleText = _isEditing
@@ -936,10 +902,16 @@ class _MemoEditScreenState extends State<MemoEditScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _pillButton(
-                  label: AppStrings.of(context).back,
+                // 「뒤로」는 화살표 아이콘이다 — 나가면서 저장한다(자동 저장과 같은 결과).
+                // 글자 「뒤로」와 「저장」이 똑같이 저장하고 닫는 단추 두 개로 보였다 (T-261203-143).
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                   color: palette.textPrimary,
-                  onTap: _saveAndPop,
+                  tooltip: AppStrings.of(context).back,
+                  onPressed: _saveAndPop,
                 ),
                 if (_isEditing) ...[
                   const SizedBox(width: 6),
@@ -1004,11 +976,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
             ),
             Padding(
               padding: const EdgeInsets.only(right: 12, left: 0),
-              child: _pillButton(
-                label: AppStrings.of(context).save,
-                color: palette.accent,
-                onTap: _saveMemo,
-              ),
+              child: _filledSaveButton(palette),
             ),
           ],
         ),
@@ -1195,7 +1163,8 @@ class _MemoEditScreenState extends State<MemoEditScreen>
                                   if (text.isNotEmpty && !allSelected) {
                                     final selectAll = ContextMenuButtonItem(
                                       type: ContextMenuButtonType.selectAll,
-                                      label: 'Select All',
+                                      // 하드코딩 영어 「Select All」 대신 앱 문구(전체선택)를 쓴다 (T-261203-143).
+                                      label: AppStrings.of(context).selectAll,
                                       onPressed: () {
                                         editableTextState.selectAll(
                                           SelectionChangedCause.toolbar,

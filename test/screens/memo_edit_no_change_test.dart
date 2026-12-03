@@ -77,7 +77,9 @@ void main() {
       if (exit == '시스템 뒤로') {
         await tester.binding.handlePopRoute();
       } else {
-        await tester.tap(find.text(exit == '뒤로' ? strings.back : strings.save));
+        await tester.tap(exit == '뒤로'
+            ? find.byTooltip(strings.back)
+            : find.text(strings.save));
       }
       await tester.pumpAndSettle();
 
@@ -91,7 +93,7 @@ void main() {
     await pumpEditor(tester, memo: memo('장보기\n우유'), onSave: (m) => saved = m);
     await tester.enterText(find.byType(TextField), '장보기\n우유\n계란');
 
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
 
     expect(saved?.content, '장보기\n우유\n계란');
@@ -109,7 +111,7 @@ void main() {
     await tester.tap(find.text('장보기'));
     await tester.pumpAndSettle();
     expect(find.byType(MemoEditScreen), findsOneWidget);
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
 
     expect((await MemoStorage.loadMemos()).single.updatedAt, t);

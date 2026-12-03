@@ -6,6 +6,11 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<!-- 앱 언어 = 한국어 (T-261203-143). 없으면 iOS 가 시스템 편집 메뉴·권한 창을 영어로 띄운다. -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ko</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>메모요</string>
 	<key>CFBundleExecutable</key>
