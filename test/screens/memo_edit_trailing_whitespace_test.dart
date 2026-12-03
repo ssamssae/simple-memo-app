@@ -48,7 +48,7 @@ void main() {
     Memo? saved;
     await pumpEditor(tester, memo: memo, onSave: (m) => saved = m);
 
-    await tester.tap(find.text('뒤로'));
+    await tester.tap(find.byTooltip('뒤로'));
     await tester.pumpAndSettle();
 
     expect(saved, isNotNull);
@@ -62,7 +62,7 @@ void main() {
     Memo? saved;
     await pumpEditor(tester, memo: memo, onSave: (m) => saved = m);
 
-    await tester.tap(find.text('뒤로'));
+    await tester.tap(find.byTooltip('뒤로'));
     await tester.pumpAndSettle();
 
     expect(saved!.content, '동대구 1043   서울 1233\n행낭 1개(2개입) 14호차');
@@ -84,7 +84,7 @@ void main() {
     Memo? saved;
     await pumpEditor(tester, memo: memo, onSave: (m) => saved = m);
 
-    await tester.tap(find.text('뒤로'));
+    await tester.tap(find.byTooltip('뒤로'));
     await tester.pumpAndSettle();
 
     expect(saved!.content, '첫줄\n  들여쓴 둘째줄');

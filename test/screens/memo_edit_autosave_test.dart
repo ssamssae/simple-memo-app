@@ -100,7 +100,7 @@ void main() {
     expect(saved.single.content, '장보기\n우유\n계란');
 
     // 저장한 뒤 그대로 나가면 같은 내용을 또 쓰지 않는다.
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
     expect(saved, hasLength(1));
   });
@@ -210,7 +210,7 @@ void main() {
     expect(saved, hasLength(1));
 
     await tester.enterText(find.byType(TextField), '');
-    await tester.tap(find.text(strings.back));
+    await tester.tap(find.byTooltip(strings.back));
     await tester.pumpAndSettle();
 
     expect(saved, hasLength(1));

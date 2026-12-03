@@ -6,6 +6,12 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<!-- 앱 언어 = ko·en 선언 (T-261203-143). 기기 언어에 맞춰 시스템 창(권한·사진·카메라·공유·파일)을 띄운다. ko 가 먼저다. -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ko</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>메모요</string>
 	<key>CFBundleExecutable</key>
