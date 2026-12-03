@@ -103,6 +103,29 @@ void main() {
     expect(saveSize.height, inInclusiveRange(34, 40));
   });
 
+  testWidgets('「저장」의 누르는 영역은 48 이상이고, 보이는 단추 바로 위를 눌러도 저장이 동작한다',
+      (tester) async {
+    final saved = <Memo>[];
+    await pumpEditor(tester, onSave: saved.add);
+
+    final hitRect =
+        tester.getRect(find.byKey(const ValueKey('memo-edit-save-hit')));
+    final buttonRect =
+        tester.getRect(find.byKey(const ValueKey('memo-edit-save')));
+    expect(hitRect.height, greaterThanOrEqualTo(48));
+    // 보이는 단추는 그대로 작다 — 누르는 영역만 위 막대 높이로 넓다.
+    expect(buttonRect.height, inInclusiveRange(34, 40));
+    expect(hitRect.top, lessThan(buttonRect.top));
+
+    // 보이는 단추 위쪽 4px 빈 곳을 누른다 → 빈 새 메모라 「내용을 입력」 안내가 떠야 한다.
+    await tester.tapAt(Offset(buttonRect.center.dx, buttonRect.top - 4));
+    await tester.pump();
+
+    expect(find.text(strings.enterContent), findsOneWidget);
+    expect(find.byType(MemoEditScreen), findsOneWidget);
+    expect(saved, isEmpty);
+  });
+
   testWidgets('화살표 「뒤로」는 고친 내용을 저장하고 닫는다', (tester) async {
     final saved = <Memo>[];
     await pumpEditor(

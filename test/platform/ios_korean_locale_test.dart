@@ -28,4 +28,23 @@ void main() {
       isTrue,
     );
   });
+
+  // 앱은 설정에서 English 를 고를 수 있다(supportedLocales [ko, en]).
+  // ko 만 선언하면 영어 기기에서도 iOS 시스템 창(권한·사진·카메라·공유·파일)이 한국어로 뜬다.
+  test('CFBundleLocalizations 배열은 ko 와 en 을 모두 담고 ko 가 첫 항목이다', () {
+    final plist = File('ios/Runner/Info.plist').readAsStringSync();
+
+    final array = RegExp(
+      r'<key>CFBundleLocalizations</key>\s*<array>(.*?)</array>',
+      dotAll: true,
+    ).firstMatch(plist);
+    expect(array, isNotNull);
+    final langs = RegExp(r'<string>([^<]*)</string>')
+        .allMatches(array!.group(1)!)
+        .map((m) => m.group(1)!.trim())
+        .toList();
+
+    expect(langs, containsAll(<String>['ko', 'en']));
+    expect(langs.first, 'ko');
+  });
 }

@@ -814,31 +814,40 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   }
 
   // 편집 화면의 핵심 동작 「저장」 — 보라(다크는 크림) 면을 꽉 채운 단추 하나 (T-261203-143).
+  // 보이는 단추는 34 높이지만, 누르는 영역은 위 막대 높이 전체(예전 _pillButton 과 같은 56)다.
+  // 단추 위아래를 조금 빗맞혀 눌러도 저장된다.
   Widget _filledSaveButton(AppPalette palette) {
     return Semantics(
       button: true,
       child: GestureDetector(
         onTap: _saveMemo,
         behavior: HitTestBehavior.opaque,
-        child: Container(
-          key: const ValueKey('memo-edit-save'),
-          constraints: const BoxConstraints(minHeight: 34),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: palette.accent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          // Container 의 alignment 는 위 막대 높이(56)까지 늘어난다 → 글자 크기로 선 Center 로 가운데 둔다.
+        child: SizedBox(
+          key: const ValueKey('memo-edit-save-hit'),
+          height: kToolbarHeight,
           child: Center(
             widthFactor: 1,
-            heightFactor: 1,
-            child: Text(
-              AppStrings.of(context).save,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: palette.onAccent,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
+            child: Container(
+              key: const ValueKey('memo-edit-save'),
+              constraints: const BoxConstraints(minHeight: 34),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: palette.accent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              // Container 의 alignment 는 위 막대 높이(56)까지 늘어난다 → 글자 크기로 선 Center 로 가운데 둔다.
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: Text(
+                  AppStrings.of(context).save,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: palette.onAccent,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
           ),
