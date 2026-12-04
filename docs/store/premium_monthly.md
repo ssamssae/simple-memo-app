@@ -1,3 +1,5 @@
+> 판매 종료(2026-08-05, T-260805-076) — 이 상품은 팔지 않는다. 지금 판매물 = `remove_ads` 단품. 기록으로만 남긴다.
+
 # Memoyo premium_monthly store setup
 
 Task: T-260703-39
