@@ -1111,7 +1111,8 @@ class _MemoSwipeItemState extends State<_MemoSwipeItem> {
             if (_dragOffset < 0)
               Positioned.fill(
                 child: Container(
-                  color: const Color(0xFFB3261E),
+                  // 위 막대 「삭제」·확인창과 같은 삭제색 하나 (T-261204-033, 예전 #B3261E).
+                  color: palette.danger,
                   alignment: Alignment.centerRight,
                   child: Listener(
                     onPointerDown: (_) => widget.onButtonTapped(),

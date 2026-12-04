@@ -13,6 +13,7 @@ import 'services/premium_service.dart';
 import 'services/remove_ads_purchase.dart';
 import 'services/settings_service.dart';
 import 'utils/app_palette.dart';
+import 'widgets/toss_surface_card.dart';
 import 'features/memos/semantic_search_availability.dart';
 
 Future<void> main() async {
@@ -102,7 +103,7 @@ class MemoApp extends StatelessWidget {
 
   ThemeData _buildLightTheme() {
     const p = AppPalette.light;
-    return ThemeData(
+    final base = ThemeData(
       fontFamily: 'Pretendard',
       extensions: const [p],
       colorScheme: ColorScheme.fromSeed(
@@ -128,6 +129,7 @@ class MemoApp extends StatelessWidget {
       useMaterial3: true,
       brightness: Brightness.light,
     );
+    return _withTossParts(base, p);
   }
 
   /// 다크 — 명시 「다크」와 「시스템」+기기 다크 공통. 순검정 바탕 + 밝은 회색 카드,
@@ -166,17 +168,20 @@ class MemoApp extends StatelessWidget {
     // 메모 본문 TextField 기본 글자 = M3 bodyLarge. 다크에서만 한 단계 굵게
     // (대종님 「흰색이 좀 얇은느낌」).
     final tt = base.textTheme;
-    return base.copyWith(
-      textTheme: tt.copyWith(
-        bodyLarge: tt.bodyLarge!.copyWith(fontWeight: FontWeight.w600),
+    return _withTossParts(
+      base.copyWith(
+        textTheme: tt.copyWith(
+          bodyLarge: tt.bodyLarge!.copyWith(fontWeight: FontWeight.w600),
+        ),
       ),
+      p,
     );
   }
 
   /// 시스템 + 기기 라이트. 구분선·테두리는 연보라.
   ThemeData _buildPurpleLightTheme() {
     const divider = Color(0xFFE6DFFF);
-    return ThemeData(
+    final base = ThemeData(
       fontFamily: 'Pretendard',
       extensions: const [AppPalette.purpleLight],
       colorScheme: ColorScheme.fromSeed(
@@ -203,6 +208,30 @@ class MemoApp extends StatelessWidget {
       ),
       useMaterial3: true,
       brightness: Brightness.light,
+    );
+    return _withTossParts(base, AppPalette.purpleLight);
+  }
+
+  /// 기본 부품(대화창 단추·진행 표시)은 시드로 계산한 색이 아니라
+  /// 앱 강조색을 그대로 쓴다. 시드 계산 색은 라이트에서 아이콘 보라 #7C5CFF 보다 어두운
+  /// #605690, 다크에서 크림 #FDE3A0 대신 금색 #E3C46D 였다 (T-261204-033).
+  /// 기본 대화창도 휴지통·백업 대화창과 같은 토스 면(한 단 뜬 면·모서리 16)으로 맞춘다.
+  static ThemeData _withTossParts(ThemeData base, AppPalette p) {
+    final tt = base.textTheme;
+    return base.copyWith(
+      colorScheme: base.colorScheme.copyWith(
+        primary: p.accent,
+        onPrimary: p.onAccent,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: p.elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(TossSurfaceCard.radius),
+        ),
+        titleTextStyle: tt.headlineSmall?.copyWith(color: p.textPrimary),
+        contentTextStyle: tt.bodyMedium?.copyWith(color: p.textSecondary),
+      ),
     );
   }
 }

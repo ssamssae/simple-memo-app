@@ -997,10 +997,12 @@ class _MemoEditScreenState extends State<MemoEditScreen>
         // 위 바는 PR 이전 배치 그대로 되돌렸다.
         // 체크리스트 단추는 없앴다 — 메모마다 왼쪽 체크 칸이 생겨 겹친다(대종님 2026-11-13
         // 「체크리스트 버튼은 없애자」, T-261113-032). 옛 메모의 ☐ 줄 표시·누르기는 그대로.
+        // 강조색을 꽉 채운 단추는 위 막대 「저장」 하나만 둔다 — 사진 추가는 한 단 뜬 면에
+        // 강조색 아이콘 (T-261204-033, 점검 기준표 [8]).
         floatingActionButton: FloatingActionButton.small(
           heroTag: null,
-          backgroundColor: palette.accent,
-          foregroundColor: palette.onAccent,
+          backgroundColor: palette.elevatedSurface,
+          foregroundColor: palette.accent,
           tooltip: AppStrings.of(context).addPhoto,
           onPressed: _addPhoto,
           child: const Icon(Icons.add_photo_alternate_outlined, size: 22),
