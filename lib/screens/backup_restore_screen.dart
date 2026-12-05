@@ -208,7 +208,9 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
       case DriveBackupTooLarge():
         notices.show(strings.backupTooLarge);
       case DriveBackupUnknown(:final message):
-        notices.show(strings.driveBackupFailed(message));
+        // 원문(영어 예외)은 기록에만 — 알림은 지금 언어의 안내 한 줄(T-261206-036).
+        debugPrint('[BackupRestoreScreen.backup] $message');
+        notices.show(strings.driveBackupFailed);
     }
   }
 
@@ -571,16 +573,17 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
   }) {
     final strings = notices.strings;
     final label = actionLabel ?? strings.driveBackupLabel;
+    // 원문(영어 예외)은 기록에만 — 알림은 지금 언어의 안내 한 줄(T-261206-036).
+    if (error case DriveBackupUnknown(message: final raw)) {
+      debugPrint('[BackupRestoreScreen.driveError] $label: $raw');
+    }
     final message = switch (error) {
       DriveBackupNetworkError() => strings.checkInternet,
       DriveBackupPermissionDenied() => strings.drivePermissionNeeded,
       DriveBackupQuotaExceeded() => strings.driveQuotaExceeded,
       DriveBackupPhotoUnavailable() => strings.backupPhotoUnavailable,
       DriveBackupTooLarge() => strings.backupTooLarge,
-      DriveBackupUnknown(:final message) => strings.actionFailed(
-        label,
-        message,
-      ),
+      DriveBackupUnknown() => strings.actionFailed(label),
       DriveBackupSuccess() => strings.actionDone(label),
     };
     notices.show(message);

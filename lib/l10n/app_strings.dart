@@ -226,12 +226,15 @@ class AppStrings {
       isEnglish ? 'Drive permission is required' : 'Drive 권한이 필요해요';
   String get driveQuotaExceeded =>
       isEnglish ? 'Not enough Drive storage' : 'Drive 용량이 부족해요';
-  String driveBackupFailed(Object message) =>
-      isEnglish ? 'Drive backup failed: $message' : 'Drive 백업 실패: $message';
+  // 알 수 없는 오류의 원문(영어 예외)은 알림에 넣지 않는다 — 기록에만 남긴다(T-261206-036).
+  String get driveBackupFailed => isEnglish
+      ? 'Drive backup failed. Please try again later.'
+      : 'Drive 백업에 실패했어요. 잠시 뒤 다시 해 주세요';
   String get driveImportLabel => isEnglish ? 'Drive import' : 'Drive 가져오기';
   String get driveBackupLabel => isEnglish ? 'Drive backup' : 'Drive 백업';
-  String actionFailed(String label, Object message) =>
-      isEnglish ? '$label failed: $message' : '$label 실패: $message';
+  String actionFailed(String label) => isEnglish
+      ? '$label failed. Please try again later.'
+      : '$label에 실패했어요. 잠시 뒤 다시 해 주세요';
   String actionDone(String label) => isEnglish ? '$label done' : '$label 완료';
   String get noBackupFileOnDrive =>
       isEnglish ? 'No backup file on Drive' : 'Drive 에 백업 파일이 없어요';
