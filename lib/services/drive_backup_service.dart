@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:extension_google_sign_in_as_googleapis_auth/extension_google_sign_in_as_googleapis_auth.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
 
@@ -285,16 +286,38 @@ class DriveBackupService {
       if (authz == null) return const DriveBackupPermissionDenied();
 
       final api = drive.DriveApi(authz.authClient(scopes: _scopes));
+      return await uploadAndRotateForTest(
+        api,
+        filename: ExportImportService.backupFileName(),
+        bytes: bytes,
+      );
+    } catch (e) {
+      return mapErrorForTest(e);
+    }
+  }
+
+  /// 폴더 찾기 → 새 백업 올리기 → 오래된 백업 정리(7개 유지).
+  /// 올리기가 성공하면 정리가 실패해도 성공이다(T-261206-019). 정리는 다음 백업 때 다시 돈다.
+  static Future<DriveBackupResult> uploadAndRotateForTest(
+    drive.DriveApi api, {
+    required String filename,
+    required List<int> bytes,
+  }) async {
+    try {
       final folderId = await ensureMemoyoFolderForTest(api);
 
       await uploadBackupFileForTest(
         api,
         folderId: folderId,
-        filename: ExportImportService.backupFileName(),
+        filename: filename,
         bytes: bytes,
       );
 
-      await rotateForTest(api, folderId: folderId, keep: 7);
+      try {
+        await rotateForTest(api, folderId: folderId, keep: 7);
+      } catch (e) {
+        debugPrint('[DriveBackupService.rotate] $e');
+      }
 
       final folderUrl = 'https://drive.google.com/drive/folders/$folderId';
       return DriveBackupSuccess(folderUrl);
