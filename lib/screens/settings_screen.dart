@@ -82,6 +82,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     // 광고 제거 구매·복원 결과는 이 화면이 떠 있는 동안만 듣는다 (T-261206-017).
     _removeAdsResults = _removeAdsPurchase.results.listen(_showRemoveAdsResult);
+    // 켤 때 상품을 못 받았으면 여기서 다시 준비하고, 받으면 가격을 보인다 (T-261206-035).
+    if (!_removeAdsPurchase.available) {
+      unawaited(
+        _removeAdsPurchase.init().then((_) {
+          if (mounted) setState(() {});
+        }),
+      );
+    }
     if (widget.miniLmModelManager != null) {
       _miniLmModelManager = widget.miniLmModelManager;
     } else if (SemanticEnginePolicy.configured ==
@@ -307,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: ValueListenableBuilder<double>(
                 valueListenable: SettingsService.instance.bodyFontSize,
                 builder: (context, fontSize, _) {
-                  final fontSizeLabel = '${fontSize.round()}sp';
+                  final fontSizeLabel = '${fontSize.round()}';
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                     child: Column(
