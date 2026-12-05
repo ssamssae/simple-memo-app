@@ -1,8 +1,30 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 
 import 'ads_service.dart';
+
+/// 광고 제거 구매·복원 결과 — 설정 화면이 손님에게 스낵바 한 줄로 알린다 (T-261206-017).
+enum RemoveAdsResult {
+  /// 구매가 끝나 광고를 껐다.
+  purchased,
+
+  /// 이전 구매를 복원해 광고를 껐다.
+  restored,
+
+  /// 손님이 결제를 취소했다.
+  canceled,
+
+  /// 결제가 실패했다 (스토어 오류 status 또는 구매 요청이 던진 예외).
+  failed,
+
+  /// 결제 승인을 기다린다 (보호자 승인·현금 결제 등). 승인되면 purchased 가 온다.
+  pending,
+
+  /// 복원을 불렀는데 [RemoveAdsPurchase.restoreTimeout] 안에 restored 가 오지 않았다.
+  nothingToRestore,
+}
 
 /// '광고 제거' 비소모성 인앱결제 래퍼.
 ///
@@ -11,14 +33,45 @@ import 'ads_service.dart';
 ///  등록 전에는 queryProductDetails 가 빈 결과라 [available] 이 false 라서
 ///  설정의 구매 버튼이 "상품 준비중" 으로 비활성화된다.
 class RemoveAdsPurchase {
-  RemoveAdsPurchase._();
+  RemoveAdsPurchase._({
+    InAppPurchase? store,
+    this.restoreTimeout = defaultRestoreTimeout,
+  }) : _store = store;
   static final RemoveAdsPurchase instance = RemoveAdsPurchase._();
+
+  /// 시험용 — 가짜 스토어와 짧은 복원 시간 상한을 넣는다. 앱은 [instance] 를 쓴다.
+  @visibleForTesting
+  factory RemoveAdsPurchase.withStore(
+    InAppPurchase store, {
+    Duration restoreTimeout = defaultRestoreTimeout,
+  }) => RemoveAdsPurchase._(store: store, restoreTimeout: restoreTimeout);
 
   static const String productId = 'remove_ads';
 
-  final InAppPurchase _iap = InAppPurchase.instance;
+  /// 복원 요청이 끝난 뒤 restored 를 기다리는 시간.
+  ///
+  /// 안드로이드는 지난 구매를 조회해 흘린 뒤 요청이 끝나고, iOS 는 복원이 끝나야 요청이
+  /// 끝난다. 그래서 restored 는 보통 요청이 끝나기 전에 이미 와 있다. 이 시간은 스트림
+  /// 전달이 늦는 경우를 위한 여유다.
+  static const Duration defaultRestoreTimeout = Duration(seconds: 5);
+
+  final Duration restoreTimeout;
+
+  final InAppPurchase? _store;
+  InAppPurchase get _iap => _store ?? InAppPurchase.instance;
+
   StreamSubscription<List<PurchaseDetails>>? _sub;
   ProductDetails? _product;
+
+  final StreamController<RemoveAdsResult> _results =
+      StreamController<RemoveAdsResult>.broadcast();
+
+  /// 복원 요청 뒤 restored 를 기다리는 중이면 true.
+  bool _awaitingRestore = false;
+  Timer? _restoreTimer;
+
+  /// 구매·복원 결과. 듣는 쪽이 없을 때 온 결과는 버려진다(설정 화면이 떠 있을 때만 알린다).
+  Stream<RemoveAdsResult> get results => _results.stream;
 
   /// 스토어에서 받은 정가 (미등록·미가용이면 null).
   String? get price => _product?.price;
@@ -43,8 +96,18 @@ class RemoveAdsPurchase {
   Future<void> _onPurchaseUpdates(List<PurchaseDetails> purchases) async {
     for (final p in purchases) {
       if (p.productID != productId) continue;
+      final result = switch (p.status) {
+        PurchaseStatus.purchased => RemoveAdsResult.purchased,
+        PurchaseStatus.restored => RemoveAdsResult.restored,
+        PurchaseStatus.canceled => RemoveAdsResult.canceled,
+        PurchaseStatus.error => RemoveAdsResult.failed,
+        PurchaseStatus.pending => RemoveAdsResult.pending,
+      };
       if (p.status == PurchaseStatus.purchased ||
           p.status == PurchaseStatus.restored) {
+        // 광고가 꺼졌으니 「복원할 구매 없음」 판정을 거둔다. 저장 await 전에 거둬야
+        // 그 사이에 시간 상한이 지나도 거짓 「없음」이 나가지 않는다.
+        _stopAwaitingRestore();
         // ★광고를 끄는 축은 이 한 줄이다 — 로컬 저장이라 서버가 없어도 완결된다.
         //
         //   종전에는 바로 뒤에 `PremiumService.claimRemoveAdsCoupon(p)` 서버 왕복이
@@ -55,23 +118,66 @@ class RemoveAdsPurchase {
         //   동일하다(광고 즉시 꺼짐). 회귀축 = test/services/remove_ads_purchase_test.dart.
         await AdsService.instance.setRemoveAds(true);
       }
+      _emit(result);
       if (p.pendingCompletePurchase) {
         await _iap.completePurchase(p);
       }
     }
   }
 
-  /// 구매 시도. 상품 미등록(미가용)이면 false 를 반환.
+  /// 구매 시도. 상품 미등록(미가용)이거나 스토어가 요청을 받지 않으면 false 를 반환.
+  ///
+  /// 구매 요청이 예외를 던지면 [RemoveAdsResult.failed] 를 알리고 true 를 돌려준다 —
+  /// 결과는 이미 알렸으니 부르는 쪽이 「상품 준비 중」을 덧붙이지 않게 한다.
   Future<bool> buy() async {
     final product = _product;
     if (product == null) return false;
-    return _iap.buyNonConsumable(
-      purchaseParam: PurchaseParam(productDetails: product),
-    );
+    try {
+      return await _iap.buyNonConsumable(
+        purchaseParam: PurchaseParam(productDetails: product),
+      );
+    } catch (_) {
+      _emit(RemoveAdsResult.failed);
+      return true;
+    }
   }
 
   /// 이전 구매 복원 (기기 변경·재설치 시).
-  Future<void> restore() => _iap.restorePurchases();
+  ///
+  /// 복원 요청이 끝난 뒤 [restoreTimeout] 안에 restored 가 오지 않으면
+  /// [RemoveAdsResult.nothingToRestore] 를 알린다. 요청이 예외를 던지면 그대로 던지고
+  /// 「없음」은 알리지 않는다.
+  Future<void> restore() async {
+    _stopAwaitingRestore();
+    // 스토어는 요청이 끝나기 전에 restored 를 흘릴 수 있어서 요청 전에 기다림을 켠다.
+    _awaitingRestore = true;
+    try {
+      await _iap.restorePurchases();
+    } catch (_) {
+      _stopAwaitingRestore();
+      rethrow;
+    }
+    if (!_awaitingRestore) return; // 요청 중에 이미 복원됐다.
+    _restoreTimer = Timer(restoreTimeout, () {
+      if (!_awaitingRestore) return;
+      _stopAwaitingRestore();
+      _emit(RemoveAdsResult.nothingToRestore);
+    });
+  }
 
-  void dispose() => _sub?.cancel();
+  void _stopAwaitingRestore() {
+    _awaitingRestore = false;
+    _restoreTimer?.cancel();
+    _restoreTimer = null;
+  }
+
+  void _emit(RemoveAdsResult result) {
+    if (!_results.isClosed) _results.add(result);
+  }
+
+  void dispose() {
+    _sub?.cancel();
+    _stopAwaitingRestore();
+    _results.close();
+  }
 }
