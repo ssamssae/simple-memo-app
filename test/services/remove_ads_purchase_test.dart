@@ -4,6 +4,7 @@
 //  - 기존 동작 그대로: purchased·restored 면 광고를 끄고, pendingCompletePurchase 면 completePurchase.
 //  - 결과 알림: purchased · restored · canceled · failed(error) · pending 이 [RemoveAdsPurchase.results] 로 나간다.
 //  - 다른 상품 id 는 무시한다.
+//  - (T-261206-027) 안드로이드 꼴 빈 상품 id 의 canceled·error 는 결과로 알리고, 빈 id 의 나머지는 무시한다.
 //  - 복원 뒤 정해 둔 시간 안에 restored 가 안 오면 「복원할 구매 없음」 결과가 나간다.
 import 'dart:async';
 
@@ -191,6 +192,52 @@ void main() {
     expect(AdsService.instance.removeAds.value, isFalse);
     expect(store.completed, isEmpty);
     expect(results, isEmpty);
+  });
+
+  // T-261206-027: 안드로이드 Play 결제가 취소·오류로 끝나 구매 목록이 비면
+  //   in_app_purchase_android 0.5.0 (lib/src/in_app_purchase_android_platform.dart 331-352) 은
+  //   productID 가 '' 인 갱신 하나를 흘린다. 이것도 이 래퍼의 결과로 받아야 손님이 결과를 본다.
+  test(
+    '안드로이드 빈 상품 id + canceled → 결과 canceled, 광고 그대로, completePurchase 없음',
+    () async {
+      store.updates.add([_purchase(PurchaseStatus.canceled, productId: '')]);
+      await _settle();
+
+      expect(results, [RemoveAdsResult.canceled]);
+      expect(AdsService.instance.removeAds.value, isFalse);
+      expect(store.completed, isEmpty);
+    },
+  );
+
+  test(
+    '안드로이드 빈 상품 id + error → 결과 failed, 광고 그대로, completePurchase 없음',
+    () async {
+      store.updates.add([
+        _purchase(PurchaseStatus.error, productId: '')
+          ..error = IAPError(source: 'test', code: 'x', message: 'boom'),
+      ]);
+      await _settle();
+
+      expect(results, [RemoveAdsResult.failed]);
+      expect(AdsService.instance.removeAds.value, isFalse);
+      expect(store.completed, isEmpty);
+    },
+  );
+
+  test('안드로이드 빈 상품 id + purchased·restored·pending → 광고 그대로, 결과 없음', () async {
+    // 응답이 ok 인데 구매 목록이 비면 플러그인은 빈 id 의 purchased 를 흘린다 — 무엇을 샀는지 모르니 광고를 끄지 않는다.
+    store.updates.add([
+      _purchase(PurchaseStatus.purchased, productId: '', pendingComplete: true),
+      _purchase(PurchaseStatus.restored, productId: ''),
+      _purchase(PurchaseStatus.pending, productId: ''),
+    ]);
+    await _settle();
+
+    expect(AdsService.instance.removeAds.value, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('remove_ads_purchased'), isNot(isTrue));
+    expect(results, isEmpty);
+    expect(store.completed, isEmpty);
   });
 
   test('buyNonConsumable 이 던지면 결과 failed 를 알리고 요청은 처리됨(true)', () async {

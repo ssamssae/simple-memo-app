@@ -587,5 +587,33 @@ void main() {
       expect(find.text('구매를 취소했어요'), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    // T-261206-027: 안드로이드는 결제 취소 때 상품 id 가 빈 갱신을 흘린다
+    //   (in_app_purchase_android 0.5.0 in_app_purchase_android_platform.dart 331-352).
+    testWidgets('안드로이드 꼴 빈 상품 id 취소가 오면 「구매를 취소했어요」 스낵바가 뜬다', (tester) async {
+      await pumpSettings(tester);
+
+      await tester.tap(find.text('광고 제거'));
+      await tester.pump();
+      store.updates.add([
+        PurchaseDetails(
+          purchaseID: '',
+          productID: '',
+          verificationData: PurchaseVerificationData(
+            localVerificationData: '',
+            serverVerificationData: '',
+            source: 'google_play',
+          ),
+          transactionDate: null,
+          status: PurchaseStatus.canceled,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('구매를 취소했어요'), findsOneWidget);
+      expect(find.text('지금은 상품을 준비 중이에요. 잠시 후 다시 시도해주세요.'), findsNothing);
+      expect(AdsService.instance.removeAds.value, isFalse);
+    });
   });
 }

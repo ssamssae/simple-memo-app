@@ -95,6 +95,10 @@ class RemoveAdsPurchase {
 
   Future<void> _onPurchaseUpdates(List<PurchaseDetails> purchases) async {
     for (final p in purchases) {
+      if (p.productID.isEmpty) {
+        _onUnnamedUpdate(p);
+        continue;
+      }
       if (p.productID != productId) continue;
       final result = switch (p.status) {
         PurchaseStatus.purchased => RemoveAdsResult.purchased,
@@ -122,6 +126,28 @@ class RemoveAdsPurchase {
       if (p.pendingCompletePurchase) {
         await _iap.completePurchase(p);
       }
+    }
+  }
+
+  /// 상품 id 가 빈 갱신 — 안드로이드 Play 결제가 끝났는데 구매 목록이 비었을 때 온다 (T-261206-027).
+  ///
+  /// in_app_purchase_android 0.5.0 (`in_app_purchase_android_platform.dart` 331-352) 은 이때
+  /// productID `''` 인 PurchaseDetails 하나를 흘린다: 손님 취소면 canceled, 응답 ok 면
+  /// purchased, 그 밖은 error. 취소·실패는 손님에게 알린다.
+  ///
+  /// 광고는 끄지 않는다 — 무엇을 샀는지 알 수 없다. 빈 id 의 purchased·restored·pending 은
+  /// 무시한다. completePurchase 도 부르지 않는다 — 이 갱신은 GooglePlayPurchaseDetails 가
+  /// 아니라서 안드로이드 completePurchase 가 형 변환에서 던진다(마칠 거래도 없다).
+  void _onUnnamedUpdate(PurchaseDetails p) {
+    switch (p.status) {
+      case PurchaseStatus.canceled:
+        _emit(RemoveAdsResult.canceled);
+      case PurchaseStatus.error:
+        _emit(RemoveAdsResult.failed);
+      case PurchaseStatus.purchased:
+      case PurchaseStatus.restored:
+      case PurchaseStatus.pending:
+        break;
     }
   }
 
