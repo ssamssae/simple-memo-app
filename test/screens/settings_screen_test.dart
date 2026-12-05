@@ -79,6 +79,18 @@ class _FakeIapStore implements InAppPurchase {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// 켤 때 스토어 연결이 안 됐다가 나중에 되는 스토어 가짜 (T-261206-035).
+class _LateIapStore extends _FakeIapStore {
+  bool storeAvailable = false;
+  int isAvailableCalls = 0;
+
+  @override
+  Future<bool> isAvailable() async {
+    isAvailableCalls++;
+    return storeAvailable;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const miniLmChannel = MethodChannel('memoyo/minilm');
@@ -129,13 +141,13 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
 
     expect(find.text('글자 크기'), findsOneWidget);
-    expect(find.text('18sp'), findsOneWidget);
+    expect(find.text('18'), findsOneWidget);
 
     final slider = tester.widget<Slider>(find.byType(Slider));
     slider.onChanged?.call(20);
     await tester.pump();
 
-    expect(find.text('20sp'), findsOneWidget);
+    expect(find.text('20'), findsOneWidget);
 
     slider.onChangeEnd?.call(20);
     await tester.pumpAndSettle();
@@ -148,12 +160,12 @@ void main() {
   testWidgets('글자 크기 기본값 버튼이 처음 값 18sp 로 되돌리고 저장한다', (tester) async {
     await SettingsService.instance.setBodyFontSize(22);
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
-    expect(find.text('22sp'), findsOneWidget);
+    expect(find.text('22'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(TextButton, '기본값'));
     await tester.pumpAndSettle();
 
-    expect(find.text('18sp'), findsOneWidget);
+    expect(find.text('18'), findsOneWidget);
     expect(tester.widget<Slider>(find.byType(Slider)).value, 18);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getDouble('memo_body_font_size'), 18);
@@ -192,7 +204,7 @@ void main() {
 
   testWidgets('이미 기본값이면 글자 크기 기본값 버튼은 눌리지 않는다', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
-    expect(find.text('18sp'), findsOneWidget);
+    expect(find.text('18'), findsOneWidget);
 
     final button = tester.widget<TextButton>(
       find.widgetWithText(TextButton, '기본값'),
@@ -207,7 +219,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
 
     final button = tester.getRect(find.widgetWithText(TextButton, '기본값'));
-    final size = tester.getRect(find.text('22sp'));
+    final size = tester.getRect(find.text('22'));
     expect(size.top, greaterThanOrEqualTo(button.bottom - 1));
     expect(size.right, greaterThan(button.left));
   });
@@ -615,5 +627,42 @@ void main() {
       expect(find.text('지금은 상품을 준비 중이에요. 잠시 후 다시 시도해주세요.'), findsNothing);
       expect(AdsService.instance.removeAds.value, isFalse);
     });
+  });
+
+  // T-261206-035: 켤 때 스토어 연결이 한 번 안 되면 그 실행 내내 「상품 준비중」으로 남았다.
+  //   설정을 열면 상품 준비를 다시 하고, 받으면 가격을 보인다.
+  testWidgets('켤 때 상품을 못 받았어도 설정을 열면 다시 준비해 가격을 보인다', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    AdsService.instance.removeAds.value = false;
+    final store = _LateIapStore();
+    final purchase = RemoveAdsPurchase.withStore(store);
+    addTearDown(() async {
+      purchase.dispose();
+      await store.updates.close();
+    });
+
+    // 앱을 켤 때 — 스토어 연결이 안 된다.
+    await purchase.init();
+    expect(purchase.available, isFalse);
+
+    // 그 뒤 연결이 돌아온 상태에서 설정을 연다.
+    store.storeAvailable = true;
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(removeAdsPurchase: purchase)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.isAvailableCalls, 2, reason: '설정을 열 때 상품 준비를 다시 하지 않았다');
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '광고 제거'),
+        matching: find.text('₩3,300'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('상품 준비중'), findsNothing);
   });
 }

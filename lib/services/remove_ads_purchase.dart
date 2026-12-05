@@ -79,17 +79,37 @@ class RemoveAdsPurchase {
   /// 구매 가능 여부 — 스토어에 상품이 등록돼 조회됐을 때만 true.
   bool get available => _product != null;
 
-  Future<void> init() async {
-    final isAvailable = await _iap.isAvailable();
-    if (!isAvailable) return;
-    _sub = _iap.purchaseStream.listen(
-      _onPurchaseUpdates,
-      onDone: () => _sub?.cancel(),
-      onError: (Object _) {},
-    );
-    final resp = await _iap.queryProductDetails({productId});
-    if (resp.productDetails.isNotEmpty) {
-      _product = resp.productDetails.first;
+  /// 진행 중인 상품 준비. 동시에 불린 [init] 은 이 준비를 같이 기다린다.
+  Future<void>? _preparing;
+
+  /// 스토어 연결·결과 구독·상품 조회. 여러 번 불러도 안전하다 (T-261206-035).
+  ///
+  /// 앱을 켤 때 한 번 부르고, 설정 화면을 열 때와 [buy] 가 상품이 없을 때 다시 부른다.
+  /// 켤 때 스토어 연결이 안 되면(비행기 모드·스토어 늦게 뜸) 종전에는 그 실행 내내
+  /// 「상품 준비중」으로 남았다.
+  ///  - 상품을 이미 받았으면 아무것도 하지 않는다.
+  ///  - purchaseStream 구독은 처음 한 번만 — 두 번 들으면 구매 결과가 두 번 처리된다.
+  ///  - 스토어를 못 쓰거나 조회가 비거나 예외가 나면 조용히 끝나고 다음 호출에서 다시 한다.
+  Future<void> init() {
+    if (_product != null) return Future<void>.value();
+    return _preparing ??= _prepare().whenComplete(() => _preparing = null);
+  }
+
+  Future<void> _prepare() async {
+    try {
+      final isAvailable = await _iap.isAvailable();
+      if (!isAvailable) return;
+      _sub ??= _iap.purchaseStream.listen(
+        _onPurchaseUpdates,
+        onDone: () => _sub?.cancel(),
+        onError: (Object _) {},
+      );
+      final resp = await _iap.queryProductDetails({productId});
+      if (resp.productDetails.isNotEmpty) {
+        _product = resp.productDetails.first;
+      }
+    } catch (_) {
+      // 조용히 끝낸다 — 다음 init 에서 다시 준비한다.
     }
   }
 
@@ -153,9 +173,12 @@ class RemoveAdsPurchase {
 
   /// 구매 시도. 상품 미등록(미가용)이거나 스토어가 요청을 받지 않으면 false 를 반환.
   ///
+  /// 상품을 아직 못 받았으면 [init] 으로 한 번 더 준비한 뒤 판단한다 (T-261206-035).
+  ///
   /// 구매 요청이 예외를 던지면 [RemoveAdsResult.failed] 를 알리고 true 를 돌려준다 —
   /// 결과는 이미 알렸으니 부르는 쪽이 「상품 준비 중」을 덧붙이지 않게 한다.
   Future<bool> buy() async {
+    if (_product == null) await init();
     final product = _product;
     if (product == null) return false;
     try {
