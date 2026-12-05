@@ -53,6 +53,12 @@ class ExportImportService {
     return byId.values.toList();
   }
 
+  /// [mergeSilently] 가 백업 쪽 메모를 고른 수 = 새 id 로 더한 것 + 백업 쪽
+  /// updatedAt 이 더 나중이라 바꾼 것. Memo 는 == 를 다시 정의하지 않으므로
+  /// merged 안의 백업 메모는 같은 객체로 남는다 — 합치기 규칙을 다시 적지 않는다.
+  static int _changedCount(List<Memo> merged, Set<Memo> incomingSet) =>
+      merged.where(incomingSet.contains).length;
+
   static List<Memo>? parseImport(String source) {
     try {
       return Memo.decodeList(source);
@@ -62,7 +68,8 @@ class ExportImportService {
   }
 
   /// Parses [source], snapshots current memos for undo, and silently merges.
-  /// Returns (importedCount, totalCount).
+  /// Returns (changedCount, totalCount): changedCount = 이번에 실제로 더하거나
+  /// 바꾼 메모 수(백업 안 메모 수가 아니다). 0 이면 아무것도 저장하지 않았다.
   /// Throws [FormatException] on invalid JSON — caller shows toast.
   static Future<(int, int)> importFromSource(String source) =>
       importBytes(utf8.encode(source));
@@ -84,9 +91,12 @@ class ExportImportService {
     final existing = await MemoStorage.loadMemos(throwOnError: true);
     final merged = mergeSilently(existing, incoming);
     final incomingSet = incoming.toSet();
-    if (!merged.any(incomingSet.contains)) {
+    final changed = _changedCount(merged, incomingSet);
+    if (changed == 0) {
+      // 이미 다 있는 메모다 — 저장하지 않고 화면이 「가져올 메모가 없습니다」로 간다
+      // (되돌리기 단추 없음, T-261206-031).
       await SnapshotStore.clear();
-      return (incoming.length, merged.length);
+      return (0, merged.length);
     }
     final oldSnapshot = await SnapshotStore.load();
     final store = AttachmentStore.maybeInstance;
@@ -122,7 +132,7 @@ class ExportImportService {
       if (!await (saveMemos ?? MemoStorage.saveMemos)(restored)) {
         throw StateError('Could not save restored memos');
       }
-      return (incoming.length, restored.length);
+      return (changed, restored.length);
     } catch (_) {
       final rolledBack =
           !saveAttempted || await MemoStorage.saveMemos(existing);
@@ -143,7 +153,8 @@ class ExportImportService {
     }
   });
 
-  /// Returns (importedCount, totalCount) on success; null on user cancel.
+  /// Returns (changedCount, totalCount) on success (see [importFromSource]);
+  /// null on user cancel.
   /// Throws [FormatException] on invalid JSON — caller shows toast.
   static Future<(int, int)?> pickAndImport() async {
     final result = await FilePicker.pickFiles(
