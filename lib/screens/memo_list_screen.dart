@@ -424,6 +424,10 @@ class MemoListScreenState extends State<MemoListScreen>
 
   Future<void> _addMemo() async {
     _closeAllSwipes();
+    // 평가 요청은 편집 화면을 닫은 뒤에 한다(T-261206-028) — 첫 자동 저장 때 요청하면
+    // 손님이 글을 쓰는 도중에 평가 창이 뜬다. 이번 편집에서 끼운 새 메모와 마지막 저장을 기억해 둔다.
+    String? insertedId;
+    Future<void>? lastSave;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -435,7 +439,7 @@ class MemoListScreenState extends State<MemoListScreen>
             final existing = _memos.indexWhere((m) => m.id == newMemo.id);
             if (existing != -1) {
               setState(() => _memos[existing] = newMemo);
-              _saveMemos();
+              lastSave = _saveMemos();
               return;
             }
             setState(() {
@@ -446,19 +450,25 @@ class MemoListScreenState extends State<MemoListScreen>
                 _memos.insert(firstNormalIndex, newMemo);
               }
             });
-            unawaited(
-              _saveMemos().then((_) => _maybeRequestReviewAfterMemoSaved()),
-            );
+            insertedId = newMemo.id;
+            lastSave = _saveMemos();
           },
           // 자동 저장된 새 메모를 다 지우고 나가면 그 메모를 거둔다.
           onDiscardNew: (memoId) {
             if (!mounted) return;
             setState(() => _memos.removeWhere((m) => m.id == memoId));
-            _saveMemos();
+            if (memoId == insertedId) insertedId = null;
+            lastSave = _saveMemos();
           },
         ),
       ),
     );
+    // 편집 화면이 닫혔다. 새 메모가 남았을 때만 저장이 끝난 뒤 한 번 센다(새 메모 하나 = 한 번).
+    final keptId = insertedId;
+    if (keptId == null) return;
+    await lastSave;
+    if (!mounted || !_memos.any((m) => m.id == keptId)) return;
+    await _maybeRequestReviewAfterMemoSaved();
   }
 
   Future<void> _editMemo(String memoId) async {
