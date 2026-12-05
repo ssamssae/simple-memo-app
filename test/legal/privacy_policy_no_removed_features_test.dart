@@ -39,4 +39,26 @@ void main() {
     final url = File('fastlane/metadata/privacy_url.txt').readAsStringSync().trim();
     expect(url.endsWith('/docs/legal/privacy-policy.md'), isTrue, reason: url);
   });
+
+  // T-261206-024: 휴지통은 자동으로 비우지 않는다 — 도움말 helpDeleteAnswer(lib/l10n/app_strings.dart)
+  // 「자동으로 지워지지 않습니다」와 맞아야 한다. 기간으로 메모를 지우는 코드는 lib 에 없다.
+  test('휴지통 메모를 기간 뒤 자동 삭제한다고 적지 않는다', () {
+    expect(text.contains('최대 30일'), isFalse, reason: '처리방침에 「최대 30일」이 남아 있다');
+    expect(text.contains('자동으로 지워지지 않'), isTrue,
+        reason: '처리방침에 휴지통이 자동으로 지워지지 않는다는 문장이 없다');
+  });
+
+  // T-261206-024: Drive 백업은 올린 뒤 메모요 폴더의 백업을 최근 7개만 남긴다
+  // (lib/services/drive_backup_service.dart uploadAndRotateForTest → rotateForTest keep: 7).
+  // iCloud·파일 백업 줄의 「직접 삭제할 때까지 보관됩니다」는 그대로 맞으므로 Drive 줄만 본다.
+  test('Drive 백업은 최근 7개만 남긴다고 적는다', () {
+    final driveLines = text
+        .split('\n')
+        .where((line) => line.startsWith('- Drive 백업 파일은'))
+        .toList();
+    expect(driveLines, hasLength(1), reason: '「- Drive 백업 파일은」 줄이 하나가 아니다');
+    final driveLine = driveLines.single;
+    expect(driveLine.contains('최근 7개'), isTrue, reason: driveLine);
+    expect(driveLine.contains('삭제할 때까지 보관됩니다'), isFalse, reason: driveLine);
+  });
 }
