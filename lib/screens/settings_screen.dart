@@ -50,6 +50,7 @@ class SettingsScreen extends StatefulWidget {
     this.openReviewListing,
     this.embedded = false,
     this.miniLmModelManager,
+    this.removeAdsPurchase,
   });
 
   final Future<AppReviewListingResult> Function()? openReviewListing;
@@ -58,6 +59,9 @@ class SettingsScreen extends StatefulWidget {
   /// 버전 풋터를 바텀바 슬롯 대신 본문 하단에 렌더한다.
   final bool embedded;
   final MiniLmModelManager? miniLmModelManager;
+
+  /// 광고 제거 구매 래퍼. null 이면 [RemoveAdsPurchase.instance] — 시험이 가짜 스토어를 넣는다.
+  final RemoveAdsPurchase? removeAdsPurchase;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -68,10 +72,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isOpeningReviewListing = false;
   MiniLmModelManager? _miniLmModelManager;
   bool _ownsMiniLmModelManager = false;
+  StreamSubscription<RemoveAdsResult>? _removeAdsResults;
+
+  RemoveAdsPurchase get _removeAdsPurchase =>
+      widget.removeAdsPurchase ?? RemoveAdsPurchase.instance;
 
   @override
   void initState() {
     super.initState();
+    // 광고 제거 구매·복원 결과는 이 화면이 떠 있는 동안만 듣는다 (T-261206-017).
+    _removeAdsResults = _removeAdsPurchase.results.listen(_showRemoveAdsResult);
     if (widget.miniLmModelManager != null) {
       _miniLmModelManager = widget.miniLmModelManager;
     } else if (SemanticEnginePolicy.configured ==
@@ -91,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _removeAdsResults?.cancel();
     if (_ownsMiniLmModelManager) _miniLmModelManager?.dispose();
     super.dispose();
   }
@@ -228,8 +239,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {});
   }
 
+  // 구매 결과(완료·취소·실패·대기)는 [_showRemoveAdsResult] 가 알린다.
+  //   여기서는 요청을 못 보낸 경우(상품 미등록)만 알린다.
   Future<void> _buyRemoveAds() async {
-    final ok = await RemoveAdsPurchase.instance.buy();
+    final ok = await _removeAdsPurchase.buy();
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppStrings.of(context).productUnavailable)),
@@ -241,13 +254,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   //   종전에는 구독 래퍼(PremiumPurchase)를 통해 복원을 걸었는데, 그 클래스가
   //   사라졌다. 스토어 API 호출 자체는 상품 구분 없는 restorePurchases() 라서
   //   동작은 동일하고, ★파는 상품이 하나뿐인 현실과 코드가 같은 말을 하게 됐다.
-  Future<void> _restorePurchases() async {
-    await RemoveAdsPurchase.instance.restore();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppStrings.of(context).restoringPurchases)),
-      );
-    }
+  // T-261206-017: 종전에는 결과와 상관없이 「복원하고 있어요」만 띄웠다. 이제는
+  //   [_showRemoveAdsResult] 가 「복원했어요」·「복원할 구매가 없어요」를 갈라 알린다.
+  Future<void> _restorePurchases() => _removeAdsPurchase.restore();
+
+  void _showRemoveAdsResult(RemoveAdsResult result) {
+    if (!mounted) return;
+    final strings = AppStrings.of(context);
+    final message = switch (result) {
+      RemoveAdsResult.purchased => strings.removeAdsPurchased,
+      RemoveAdsResult.restored => strings.removeAdsRestored,
+      RemoveAdsResult.canceled => strings.removeAdsCanceled,
+      RemoveAdsResult.failed => strings.removeAdsFailed,
+      RemoveAdsResult.pending => strings.removeAdsPending,
+      RemoveAdsResult.nothingToRestore => strings.nothingToRestore,
+    };
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -515,8 +539,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   );
                 }
-                final available = RemoveAdsPurchase.instance.available;
-                final price = RemoveAdsPurchase.instance.price;
+                final available = _removeAdsPurchase.available;
+                final price = _removeAdsPurchase.price;
                 return Column(
                   children: [
                     TossSurfaceCard(

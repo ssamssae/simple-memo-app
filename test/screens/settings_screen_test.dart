@@ -1,14 +1,83 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:simple_memo_app/screens/settings_screen.dart';
+import 'package:simple_memo_app/services/ads_service.dart';
 import 'package:simple_memo_app/services/app_review_service.dart';
 import 'package:simple_memo_app/services/premium_entitlement.dart';
 import 'package:simple_memo_app/services/premium_service.dart';
+import 'package:simple_memo_app/services/remove_ads_purchase.dart';
 import 'package:simple_memo_app/services/settings_service.dart';
 import 'package:simple_memo_app/widgets/toss_segmented_control.dart';
 import 'package:simple_memo_app/widgets/toss_surface_card.dart';
+
+/// 광고 제거 구매 시험용 스토어 가짜 (T-261206-017). 결제 결과는 [updates] 로 흘린다.
+class _FakeIapStore implements InAppPurchase {
+  final updates = StreamController<List<PurchaseDetails>>.broadcast();
+
+  /// 구매 단추를 누르면 스토어가 돌려줄 결과. null 이면 아무것도 안 흘린다.
+  PurchaseStatus? buyResult;
+
+  /// 복원 단추를 누르면 스토어가 돌려줄 결과. null 이면 복원할 구매가 없다.
+  PurchaseStatus? restoreResult;
+
+  PurchaseDetails _details(PurchaseStatus status) => PurchaseDetails(
+    productID: RemoveAdsPurchase.productId,
+    verificationData: PurchaseVerificationData(
+      localVerificationData: '',
+      serverVerificationData: '',
+      source: 'test',
+    ),
+    transactionDate: null,
+    status: status,
+  );
+
+  @override
+  Stream<List<PurchaseDetails>> get purchaseStream => updates.stream;
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<ProductDetailsResponse> queryProductDetails(
+    Set<String> identifiers,
+  ) async => ProductDetailsResponse(
+    productDetails: [
+      ProductDetails(
+        id: RemoveAdsPurchase.productId,
+        title: '광고 제거',
+        description: '광고 제거',
+        price: '₩3,300',
+        rawPrice: 3300,
+        currencyCode: 'KRW',
+      ),
+    ],
+    notFoundIDs: const [],
+  );
+
+  @override
+  Future<bool> buyNonConsumable({required PurchaseParam purchaseParam}) async {
+    final status = buyResult;
+    if (status != null) updates.add([_details(status)]);
+    return true;
+  }
+
+  @override
+  Future<void> completePurchase(PurchaseDetails purchase) async {}
+
+  @override
+  Future<void> restorePurchases({String? applicationUserName}) async {
+    final status = restoreResult;
+    if (status != null) updates.add([_details(status)]);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -383,5 +452,140 @@ void main() {
       findsNothing,
       reason: '구독 판매 가격이 되살아났다 (T-260805-076 으로 상품 폐지)',
     );
+  });
+
+  // T-261206-017: 광고 제거 구매·복원 결과를 스낵바 한 줄로 알린다.
+  //   종전에는 결제가 실패·취소·대기돼도 아무 말이 없었고, 복원은 결과와 상관없이
+  //   「구매 내역을 복원하고 있어요.」만 떴다.
+  group('광고 제거 구매·복원 결과 스낵바', () {
+    late _FakeIapStore store;
+    late RemoveAdsPurchase purchase;
+
+    setUp(() {
+      AdsService.instance.removeAds.value = false;
+      store = _FakeIapStore();
+      purchase = RemoveAdsPurchase.withStore(
+        store,
+        restoreTimeout: const Duration(seconds: 2),
+      );
+    });
+
+    tearDown(() async {
+      purchase.dispose();
+      await store.updates.close();
+      AdsService.instance.removeAds.value = false;
+    });
+
+    Future<void> pumpSettings(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(420, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await purchase.init();
+      await tester.pumpWidget(
+        MaterialApp(home: SettingsScreen(removeAdsPurchase: purchase)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    for (final (status, message) in const [
+      (PurchaseStatus.canceled, '구매를 취소했어요'),
+      (PurchaseStatus.error, '구매하지 못했어요. 잠시 뒤 다시 해 주세요'),
+      (PurchaseStatus.pending, '결제 승인을 기다리고 있어요. 승인되면 광고가 사라져요'),
+    ]) {
+      testWidgets('구매가 ${status.name} 이면 「$message」 스낵바가 뜬다', (tester) async {
+        store.buyResult = status;
+        await pumpSettings(tester);
+
+        await tester.tap(find.text('광고 제거'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text(message), findsOneWidget);
+        expect(
+          find.text('지금은 상품을 준비 중이에요. 잠시 후 다시 시도해주세요.'),
+          findsNothing,
+          reason: '요청은 갔는데 「상품 준비 중」을 띄웠다',
+        );
+        expect(AdsService.instance.removeAds.value, isFalse);
+      });
+    }
+
+    testWidgets('구매가 끝나면 「광고를 제거했어요」 스낵바와 광고 제거됨 칸이 뜬다', (tester) async {
+      store.buyResult = PurchaseStatus.purchased;
+      await pumpSettings(tester);
+
+      await tester.tap(find.text('광고 제거'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('광고를 제거했어요. 고마워요'), findsOneWidget);
+      expect(find.text('광고 제거됨'), findsOneWidget);
+      expect(AdsService.instance.removeAds.value, isTrue);
+    });
+
+    testWidgets('복원할 구매가 없으면 시간 상한 뒤 「복원할 구매가 없어요」가 뜬다', (tester) async {
+      await pumpSettings(tester);
+
+      await tester.tap(find.text('구매 복원'));
+      await tester.pump();
+      expect(find.text('구매 내역을 복원하고 있어요.'), findsNothing);
+      expect(find.text('복원할 구매가 없어요'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+
+      expect(find.text('복원할 구매가 없어요'), findsOneWidget);
+      expect(find.text('광고 제거를 복원했어요'), findsNothing);
+      expect(AdsService.instance.removeAds.value, isFalse);
+    });
+
+    testWidgets('복원되면 「광고 제거를 복원했어요」가 뜨고 「없음」은 안 뜬다', (tester) async {
+      store.restoreResult = PurchaseStatus.restored;
+      await pumpSettings(tester);
+
+      await tester.tap(find.text('구매 복원'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('광고 제거를 복원했어요'), findsOneWidget);
+      expect(AdsService.instance.removeAds.value, isTrue);
+
+      // 시간 상한(2초)을 넘기고, 첫 스낵바(4초)가 사라진 뒤 줄 서 있던 스낵바까지 다 띄운다.
+      // ★첫 스낵바가 떠 있을 때만 보면 뒤에 줄 선 거짓 「없음」을 놓친다.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('광고 제거를 복원했어요'), findsNothing, reason: '첫 스낵바가 아직 떠 있다');
+      expect(find.text('복원할 구매가 없어요'), findsNothing);
+    });
+
+    testWidgets('영어 설정이면 결과 스낵바도 영어다', (tester) async {
+      SettingsService.instance.languageCode.value = 'en';
+      store.buyResult = PurchaseStatus.pending;
+      await pumpSettings(tester);
+
+      await tester.tap(find.text('Remove ads'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text(
+          'Waiting for payment approval. Ads will disappear once approved.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('설정 화면을 닫은 뒤 온 결과는 스낵바를 띄우지 않는다', (tester) async {
+      await pumpSettings(tester);
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+
+      store.updates.add([store._details(PurchaseStatus.canceled)]);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('구매를 취소했어요'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

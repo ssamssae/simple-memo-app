@@ -77,6 +77,20 @@ class AppStrings {
       : '지금은 상품을 준비 중이에요. 잠시 후 다시 시도해주세요.';
   String get restoringPurchases =>
       isEnglish ? 'Restoring purchases' : '구매 내역을 복원하고 있어요.';
+  // 광고 제거 구매·복원 결과 스낵바 (T-261206-017).
+  String get removeAdsPurchased =>
+      isEnglish ? 'Ads are removed. Thank you!' : '광고를 제거했어요. 고마워요';
+  String get removeAdsRestored =>
+      isEnglish ? 'Ad removal restored' : '광고 제거를 복원했어요';
+  String get nothingToRestore =>
+      isEnglish ? 'No purchases to restore' : '복원할 구매가 없어요';
+  String get removeAdsCanceled => isEnglish ? 'Purchase canceled' : '구매를 취소했어요';
+  String get removeAdsFailed => isEnglish
+      ? 'Purchase failed. Please try again later.'
+      : '구매하지 못했어요. 잠시 뒤 다시 해 주세요';
+  String get removeAdsPending => isEnglish
+      ? 'Waiting for payment approval. Ads will disappear once approved.'
+      : '결제 승인을 기다리고 있어요. 승인되면 광고가 사라져요';
   String get feedbackSubject => isEnglish ? '[Memoyo feedback]' : '[메모요 피드백]';
   String feedbackBody(String version, String buildNumber) => isEnglish
       ? '\n\n\n----------\nApp: Memoyo $version+$buildNumber\n(Please write your feedback above.)'
