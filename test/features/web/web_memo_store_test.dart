@@ -153,7 +153,12 @@ void main() {
       puts.add(body);
       final memo = (body['memo'] as Map).cast<String, dynamic>();
       if (memo['id'] == 'a') {
-        return jsonResponse(server, 409);
+        final serverMemo = Map<String, dynamic>.from(server['memo'] as Map);
+        serverMemo['updatedAt'] = '2026-12-15T02:00:00.000Z';
+        return jsonResponse({
+          'memo': serverMemo,
+          'sortIndex': server['sortIndex'],
+        }, 409);
       }
       return jsonResponse(
         {'memo': memo, 'sortIndex': body['sortIndex']},
@@ -182,6 +187,8 @@ void main() {
 
     final contents = store.cachedMemos.map((memo) => memo.content).toList();
     expect(contents, contains('서버 글'));
+    final kept = store.cachedMemos.singleWhere((memo) => memo.content == '서버 글');
+    expect(kept.updatedAt.toUtc(), DateTime.utc(2026, 12, 15, 2));
     expect(
       contents.any(
         (content) =>

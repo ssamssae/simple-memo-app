@@ -546,14 +546,14 @@ class MemoListScreenState extends State<MemoListScreen>
           memo: _memos[index],
           onSave: (updatedMemo) {
             if (!mounted) return;
+            final byUpdated = _memos.indexWhere((m) => m.id == updatedMemo.id);
+            final opened = byUpdated == -1
+                ? _memos.indexWhere((m) => m.id == memoId)
+                : -1;
+            // 둘 다 없으면 예전처럼 저장하지 않는다. 없는 자리를 목록 저장으로 덮지 않게.
+            if (byUpdated == -1 && opened == -1) return;
             setState(() {
-              final byUpdated = _memos.indexWhere((m) => m.id == updatedMemo.id);
-              if (byUpdated != -1) {
-                _memos[byUpdated] = updatedMemo;
-                return;
-              }
-              final opened = _memos.indexWhere((m) => m.id == memoId);
-              if (opened != -1) _memos[opened] = updatedMemo;
+              _memos[byUpdated != -1 ? byUpdated : opened] = updatedMemo;
             });
             _saveMemos();
           },

@@ -36,6 +36,10 @@ class MemoEditScreen extends StatefulWidget {
   /// 글을 쓰다 이만큼 쉬면 자동 저장한다.
   static const Duration autoSaveDelay = Duration(milliseconds: 1500);
 
+  /// VM 위젯 시험이 웹과 같이 충돌 사본 알림을 받게 한다. 폰 빌드는 끄고 둔다.
+  @visibleForTesting
+  static bool debugListenForWebRewrite = false;
+
   const MemoEditScreen({
     super.key,
     this.memo,
@@ -104,9 +108,16 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   // 그만큼 덜어 좌우 글자 여백을 16 으로 맞춘다(T-261116-034, 대종님 「좌우 여백이 달라」).
   static const double _caretMargin = 3;
 
+  bool _listenWebRewrite = false;
+
+  /// 충돌 사본으로 옮긴 뒤다. 취소·빈 글 이탈이 원본 메모를 다시 저장하면 안 된다.
+  bool _conflictCopyKept = false;
+
   @override
   void initState() {
     super.initState();
+    _listenWebRewrite =
+        kIsWeb || MemoEditScreen.debugListenForWebRewrite;
     _isEditing = widget.memo != null;
     _imageFiles = List.of(widget.memo?.imageFiles ?? const <String>[]);
     _contentController = TextEditingController(
@@ -115,14 +126,18 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     _contentController.addListener(_clampSelectionTrailingNewline);
     _contentController.addListener(_scheduleAutoSave);
     WidgetsBinding.instance.addObserver(this);
-    if (kIsWeb) MemoStorage.webRewrite.addListener(_applyWebRewrite);
+    if (_listenWebRewrite) {
+      MemoStorage.webRewrite.addListener(_applyWebRewrite);
+    }
     // 「흔들어서 되돌리기」는 없앴다 (T-261203-143): 위 막대의 되돌리기·다시실행과 같은 일이고,
     // 안드로이드에서도 아이폰 모양 창이 떴고, 폰을 들고 걷다가 잘못 뜰 수 있었다.
   }
 
   @override
   void dispose() {
-    if (kIsWeb) MemoStorage.webRewrite.removeListener(_applyWebRewrite);
+    if (_listenWebRewrite) {
+      MemoStorage.webRewrite.removeListener(_applyWebRewrite);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
     _contentController.removeListener(_scheduleAutoSave);
@@ -223,11 +238,47 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     final rewrite = MemoStorage.webRewrite.value;
     if (rewrite == null || !mounted) return;
     final currentId = _autoSaved?.id ?? widget.memo?.id;
-    if (currentId != rewrite.fromId) return;
+    if (currentId == null || currentId != rewrite.fromId) return;
+    if (rewrite.memo.id == currentId) return;
+
+    final marker = AppStrings.of(context).webConflictMarker;
+    final prefix = '$marker\n';
+    final value = _contentController.value;
+    final alreadyMarked =
+        value.text == marker || value.text.startsWith(prefix);
+    final nextText = alreadyMarked ? value.text : '$prefix${value.text}';
+    final selection = _shiftCaret(
+      value.selection,
+      nextText.length - value.text.length,
+      nextText.length,
+    );
+
+    _conflictCopyKept = true;
     _autoSaved = rewrite.memo.copyWith(
-      content: _normalizeContent(_contentController.text),
+      content: _normalizeContent(nextText),
       imageFiles: List<String>.from(_imageFiles),
     );
+    if (nextText == value.text && selection == value.selection) return;
+    _contentController.value = TextEditingValue(
+      text: nextText,
+      selection: selection,
+      composing: TextRange.empty,
+    );
+  }
+
+  TextSelection _shiftCaret(TextSelection selection, int delta, int length) {
+    if (!selection.isValid) return TextSelection.collapsed(offset: length);
+    int shift(int offset) {
+      final next = offset + delta;
+      if (next < 0) return 0;
+      if (next > length) return length;
+      return next;
+    }
+
+    final base = shift(selection.baseOffset);
+    final extent = shift(selection.extentOffset);
+    if (base == extent) return TextSelection.collapsed(offset: extent);
+    return TextSelection(baseOffset: base, extentOffset: extent);
   }
 
   String _normalizeContent(String raw) {
@@ -325,12 +376,15 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   }
 
   // 자동 저장해 둔 것을 없던 일로 한다: 기존 메모는 열 때 모습으로, 새 메모는 거둔다.
+  // 충돌 사본으로 옮긴 뒤에는 원본을 다시 저장하지 않는다. 목록이 서버를 다시 읽은
+  // 뒤라, 원본을 저장하면 다른 기기 글을 덮는다. 사본도 지우지 않는다.
   void _revertAutoSave() {
     _autoSaveTimer?.cancel();
     _autoSaveTimer = null;
     final saved = _autoSaved;
     if (saved == null) return;
     _autoSaved = null;
+    if (_conflictCopyKept) return;
     final original = widget.memo;
     if (original != null) {
       widget.onSave?.call(original);
