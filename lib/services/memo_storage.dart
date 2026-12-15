@@ -48,6 +48,18 @@ class MemoStorage {
     ),
   );
 
+  /// 웹 편집을 열 때. 이 메모의 기준 `updatedAt` 을 고정한다. 폰에서는 아무것도 하지 않는다.
+  static void beginWebEdit(String id) {
+    if (!kIsWeb) return;
+    _webMemos.beginEdit(id);
+  }
+
+  /// 웹 편집을 닫고 마지막 저장이 끝난 뒤. 고정 기준을 푼다. 폰에서는 아무것도 하지 않는다.
+  static void endWebEdit(String id) {
+    if (!kIsWeb) return;
+    _webMemos.endEdit(id);
+  }
+
   // 읽기에 실패한 prefs 인스턴스. 앱에서는 프로세스당 하나뿐이라 「앱을 다시 켤 때까지」
   // 저장을 막는다. 시험은 setMockInitialValues 로 새 인스턴스를 받으므로 시험끼리 번지지 않는다.
   // 한 번 실패한 뒤 다시 읽기에 성공해도 풀지 않는다 — 실패 때 빈 목록을 받은 화면이

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,8 +11,10 @@ import 'package:simple_memo_app/models/memo.dart';
 import 'package:simple_memo_app/screens/memo_edit_screen.dart';
 import 'package:simple_memo_app/services/memo_storage.dart';
 
-/// T-261215-176 수정 라운드 1.
+/// T-261215-176 수정 라운드 1·2.
 /// 흉내 서버는 base 글자를 비교하고, 409 면 updatedAt 이 다른 서버 메모를 돌려준다.
+Completer<void>? editSaveGate;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -24,6 +27,7 @@ void main() {
   });
 
   tearDown(() {
+    editSaveGate = null;
     MemoEditScreen.debugListenForWebRewrite = false;
     MemoStorage.webRewrite.value = null;
   });
@@ -105,6 +109,30 @@ void main() {
     expect(fork, startsWith(WebMemoStore.conflictMarker));
     expect(fork, contains('내 글 더'));
   });
+
+  testWidgets('충돌 저장이 오가는 동안 친 글자는 저장 뒤 서버에 남는다', (tester) async {
+    final desk = await _Desk.open();
+    await _pumpEditor(tester, memo: desk.original, onSave: desk.onSave);
+    desk.replaceServer(
+      content: '다른 기기 글',
+      updatedAt: '2026-12-15T02:00:00.000Z',
+    );
+    editSaveGate = Completer<void>();
+    await tester.enterText(find.byType(TextField), '내 글');
+    await tester.pump(delay);
+    await tester.enterText(find.byType(TextField), '내 글 이어서 친 글자');
+    await tester.pump(const Duration(milliseconds: 200));
+    editSaveGate!.complete();
+    editSaveGate = null;
+    await desk.idle();
+    await tester.pump();
+    await tester.pump(delay);
+    await desk.idle();
+    await tester.tap(find.text(strings.save));
+    await tester.pumpAndSettle();
+    await desk.idle();
+    expect(desk.forkContent(), contains('이어서 친 글자'));
+  });
 }
 
 Future<void> _pumpEditor(
@@ -174,6 +202,7 @@ class _Desk {
         if (request.method == 'GET') {
           return respond({'memos': rows.values.toList()}, 200);
         }
+        if (editSaveGate != null) await editSaveGate!.future;
         if (request.method != 'PUT') {
           return respond({'error': 'unsupported'}, 500);
         }

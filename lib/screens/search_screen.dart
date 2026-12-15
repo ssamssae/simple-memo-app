@@ -12,6 +12,7 @@ import '../features/memos/services/mini_lm_runtime.dart';
 import '../features/memos/services/semantic_search_coordinator.dart';
 import '../features/memos/widgets/attachment_thumbnail.dart';
 import '../models/memo.dart';
+import '../features/web/services/web_memo_store.dart';
 import '../services/memo_storage.dart';
 import '../services/search_service.dart';
 import '../services/settings_service.dart';
@@ -53,6 +54,7 @@ class _SearchScreenState extends State<SearchScreen> {
   String? _semanticFallbackCode;
   _SearchMode _mode = _SearchMode.lexical;
   int _searchTicket = 0;
+  Future<void>? _webEditSave;
 
   late final SemanticSearchCoordinator _semanticCoordinator =
       widget.semanticCoordinator ?? _buildSemanticCoordinator();
@@ -194,22 +196,46 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce?.cancel();
     _searchTicket++;
     setState(() => _semanticBusy = false);
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MemoEditScreen(
-          memo: memo,
-          // 편집 화면은 영속하지 않고 콜백에 위임(메모 리스트 화면과 동일 패턴).
-          onSave: (updated) {
-            final i = _all.indexWhere((m) => m.id == updated.id);
-            if (i != -1) _all[i] = updated;
-            MemoStorage.saveMemos(_all);
-          },
+    MemoStorage.beginWebEdit(memo.id);
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MemoEditScreen(
+            memo: memo,
+            // 편집 화면은 영속하지 않고 콜백에 위임(메모 리스트 화면과 동일 패턴).
+            onSave: (updated) {
+              if (kIsWeb) {
+                _webEditSave = (_webEditSave ?? Future<void>.value()).then(
+                  (_) => _saveWebMemo(updated),
+                  onError: (Object _, StackTrace _) => _saveWebMemo(updated),
+                );
+                return;
+              }
+              final i = _all.indexWhere((m) => m.id == updated.id);
+              if (i != -1) _all[i] = updated;
+              MemoStorage.saveMemos(_all);
+            },
+          ),
         ),
-      ),
-    );
+      );
+      await _webEditSave;
+    } finally {
+      MemoStorage.endWebEdit(memo.id);
+    }
     if (!mounted) return;
     await _runSearch(_controller.text);
+  }
+
+  /// 웹에서만. 최신 목록을 읽고 이 메모 하나만 바꿔 저장한다.
+  Future<void> _saveWebMemo(Memo updated) async {
+    final latest = await MemoStorage.loadMemos();
+    final next = replaceMemoInList(latest, updated);
+    final saved = await MemoStorage.saveMemos(next);
+    if (!mounted || !saved) return;
+    final shown = await MemoStorage.loadMemos();
+    if (!mounted) return;
+    setState(() => _all = shown);
   }
 
   static final _fieldBorder = OutlineInputBorder(

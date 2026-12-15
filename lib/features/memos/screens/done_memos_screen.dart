@@ -218,24 +218,46 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   }
 
   Future<void> _open(Memo memo) async {
+    MemoStorage.beginWebEdit(memo.id);
     Future<void>? saving;
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MemoEditScreen(
-          memo: memo,
-          // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
-          // 자동 저장(T-261202-105)으로 여러 번 올 수 있다 — 앞 저장이 끝난 뒤 차례로 쓴다.
-          onSave: (updated) => saving = (saving ?? Future<void>.value()).then(
-            (_) => _mutate(
-              (all) => [for (final m in all) m.id == updated.id ? updated : m],
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MemoEditScreen(
+            memo: memo,
+            // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
+            // 자동 저장(T-261202-105)으로 여러 번 올 수 있다 — 앞 저장이 끝난 뒤 차례로 쓴다.
+            onSave: (updated) => saving = (saving ?? Future<void>.value()).then(
+              (_) => _mutate((all) {
+                if (!kIsWeb) {
+                  return [
+                    for (final m in all) m.id == updated.id ? updated : m,
+                  ];
+                }
+                final next = <Memo>[];
+                var found = false;
+                for (final m in all) {
+                  if (m.id == updated.id) {
+                    next.add(updated);
+                    found = true;
+                  } else {
+                    next.add(m);
+                  }
+                }
+                // 웹 충돌 사본 id 는 방금 읽은 목록에 없을 수 있다. 그 글도 저장한다.
+                if (!found) next.add(updated);
+                return next;
+              }),
             ),
           ),
         ),
-      ),
-    );
-    // 저장이 끝난 뒤 다시 읽는다 — 먼저 읽으면 고치기 전 내용이 남는다.
-    await saving;
+      );
+      // 저장이 끝난 뒤 다시 읽는다 — 먼저 읽으면 고치기 전 내용이 남는다.
+      await saving;
+    } finally {
+      MemoStorage.endWebEdit(memo.id);
+    }
     if (mounted) await reload();
   }
 

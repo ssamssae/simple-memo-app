@@ -539,27 +539,40 @@ class MemoListScreenState extends State<MemoListScreen>
     final index = _memos.indexWhere((m) => m.id == memoId);
     if (index == -1) return;
 
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MemoEditScreen(
-          memo: _memos[index],
-          onSave: (updatedMemo) {
-            if (!mounted) return;
-            final byUpdated = _memos.indexWhere((m) => m.id == updatedMemo.id);
-            final opened = byUpdated == -1
-                ? _memos.indexWhere((m) => m.id == memoId)
-                : -1;
-            // 둘 다 없으면 예전처럼 저장하지 않는다. 없는 자리를 목록 저장으로 덮지 않게.
-            if (byUpdated == -1 && opened == -1) return;
-            setState(() {
-              _memos[byUpdated != -1 ? byUpdated : opened] = updatedMemo;
-            });
-            _saveMemos();
-          },
+    MemoStorage.beginWebEdit(memoId);
+    Future<void>? lastSave;
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MemoEditScreen(
+            memo: _memos[index],
+            onSave: (updatedMemo) {
+              if (!mounted) return;
+              final byUpdated = _memos.indexWhere((m) => m.id == updatedMemo.id);
+              final opened = byUpdated == -1
+                  ? _memos.indexWhere((m) => m.id == memoId)
+                  : -1;
+              // 둘 다 없으면 예전처럼 저장하지 않는다. 없는 자리를 목록 저장으로 덮지 않게.
+              if (byUpdated == -1 && opened == -1) return;
+              setState(() {
+                _memos[byUpdated != -1 ? byUpdated : opened] = updatedMemo;
+              });
+              if (kIsWeb) {
+                lastSave = (lastSave ?? Future<void>.value()).then(
+                  (_) => _saveMemos(),
+                );
+              } else {
+                _saveMemos();
+              }
+            },
+          ),
         ),
-      ),
-    );
+      );
+      await lastSave;
+    } finally {
+      MemoStorage.endWebEdit(memoId);
+    }
   }
 
   Future<void> _deleteMemo(String memoId) async {

@@ -7,6 +7,23 @@ import '../../../l10n/app_strings.dart';
 import '../../../models/memo.dart';
 import '../../../services/settings_service.dart';
 
+/// 최신 목록에서 [updated] 와 같은 id 만 바꾼다.
+/// 그 id 가 없으면 끝에 더한다. 사본 id 도 이렇게 서버로 보낸다.
+List<Memo> replaceMemoInList(List<Memo> latest, Memo updated) {
+  var found = false;
+  final next = <Memo>[];
+  for (final memo in latest) {
+    if (memo.id == updated.id) {
+      next.add(updated);
+      found = true;
+    } else {
+      next.add(memo);
+    }
+  }
+  if (!found) next.add(updated);
+  return next;
+}
+
 /// 409 로 서버 글을 그대로 둔 뒤, 쓰던 글을 옮긴 새 메모.
 class WebMemoRewrite {
   const WebMemoRewrite({required this.fromId, required this.memo});
@@ -60,6 +77,12 @@ class WebMemoStore {
 
   final Map<String, _Row> _rows = {};
   final Map<String, String> _forkOf = {};
+
+  /// 편집 중인 id 의 PUT 기준 `updatedAt`. 목록을 다시 읽어도 바꾸지 않는다.
+  final Map<String, String> _editBase = {};
+
+  /// 편집을 연 id → 지금 기준을 둔 id. 409 사본이 되면 사본 id 로 옮긴다.
+  final Map<String, String> _editOpened = {};
   bool _everLoaded = false;
   bool _readLatched = false;
   Future<void> _queue = Future<void>.value();
@@ -75,6 +98,21 @@ class WebMemoStore {
 
   Future<bool> saveMemos(List<Memo> memos) {
     return _enqueue(() => _save(memos));
+  }
+
+  /// 편집 화면을 열 때 부른다. 이 id 의 기준은 지금 행의 `updatedAt` 으로 고정된다.
+  void beginEdit(String id) {
+    final row = _rows[id];
+    if (row == null) return;
+    _editOpened[id] = id;
+    _editBase[id] = row.updatedAt;
+  }
+
+  /// 화면을 닫고 마지막 저장이 끝난 뒤 부른다. 고정 기준을 푼다.
+  void endEdit(String openedId) {
+    final current = _editOpened.remove(openedId);
+    if (current == null) return;
+    _editBase.remove(current);
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
@@ -98,6 +136,7 @@ class WebMemoStore {
         ..clear()
         ..addEntries(parsed.map((row) => MapEntry(row.id, row)));
       _forkOf.clear();
+      // 편집 중 기준(_editBase)은 다시 읽기로 바꾸지 않는다.
       _everLoaded = true;
       hooks.loaded?.call();
       hooks.authExpired?.call(false);
@@ -257,12 +296,13 @@ class WebMemoStore {
       body: {
         'memo': memoJson,
         'sortIndex': put.sortIndex,
-        'baseUpdatedAt': put.row?.updatedAt,
+        'baseUpdatedAt': _editBase[put.memo.id] ?? put.row?.updatedAt,
       },
     );
     if (_isAuth(response.status)) return const _Outcome(_Status.auth);
     if (response.status == 200) {
       _rememberResponse(response.body, fallback: memoJson, sortIndex: put.sortIndex);
+      _noteEditSaved(put.memo.id);
       return const _Outcome(_Status.ok);
     }
     if (response.status == 409) {
@@ -287,6 +327,7 @@ class WebMemoStore {
     if (response.status != 200) return false;
     _rememberResponse(response.body, fallback: memoJson, sortIndex: sortIndex);
     _forkOf[server.id] = fork.id;
+    _moveEditPin(server.id, fork.id);
     hooks.rewrite?.call(WebMemoRewrite(fromId: server.id, memo: fork));
     return true;
   }
@@ -307,6 +348,23 @@ class WebMemoStore {
       return _Status.conflict;
     }
     return _Status.failed;
+  }
+
+  void _noteEditSaved(String id) {
+    if (!_editBase.containsKey(id)) return;
+    final row = _rows[id];
+    if (row == null) return;
+    _editBase[id] = row.updatedAt;
+  }
+
+  void _moveEditPin(String fromId, String toId) {
+    if (!_editBase.containsKey(fromId)) return;
+    _editBase.remove(fromId);
+    final row = _rows[toId];
+    if (row != null) _editBase[toId] = row.updatedAt;
+    for (final opened in _editOpened.keys.toList()) {
+      if (_editOpened[opened] == fromId) _editOpened[opened] = toId;
+    }
   }
 
   List<_Row> _parseList(String body) {

@@ -254,16 +254,22 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     );
 
     _conflictCopyKept = true;
-    _autoSaved = rewrite.memo.copyWith(
-      content: _normalizeContent(nextText),
-      imageFiles: List<String>.from(_imageFiles),
-    );
-    if (nextText == value.text && selection == value.selection) return;
-    _contentController.value = TextEditingValue(
-      text: nextText,
-      selection: selection,
-      composing: TextRange.empty,
-    );
+    // 서버에 저장된 사본만 기준으로 둔다. 입력칸 글을 여기 넣으면
+    // 아직 서버에 없는 글자도 「이미 저장됨」이 된다.
+    _autoSaved = rewrite.memo;
+    final fieldSame = nextText == value.text && selection == value.selection;
+    if (!fieldSame) {
+      _contentController.value = TextEditingValue(
+        text: nextText,
+        selection: selection,
+        composing: TextRange.empty,
+      );
+    }
+    if (_normalizeContent(_contentController.text) != rewrite.memo.content ||
+        !listEquals(_imageFiles, rewrite.memo.imageFiles) ||
+        fieldSame) {
+      _scheduleAutoSave();
+    }
   }
 
   TextSelection _shiftCaret(TextSelection selection, int delta, int length) {
