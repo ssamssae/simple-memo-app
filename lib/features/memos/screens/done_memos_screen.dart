@@ -218,7 +218,7 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   }
 
   Future<void> _open(Memo memo) async {
-    MemoStorage.beginWebEdit(memo);
+    final editToken = MemoStorage.beginWebEdit(memo);
     Future<void>? saving;
     try {
       await Navigator.push<void>(
@@ -256,7 +256,7 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
       // 저장이 끝난 뒤 다시 읽는다 — 먼저 읽으면 고치기 전 내용이 남는다.
       await saving;
     } finally {
-      MemoStorage.endWebEdit(memo.id);
+      MemoStorage.endWebEdit(editToken);
     }
     if (mounted) await reload();
   }

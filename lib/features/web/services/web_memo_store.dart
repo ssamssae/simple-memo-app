@@ -78,15 +78,14 @@ class WebMemoStore {
   final Map<String, _Row> _rows = {};
   final Map<String, String> _forkOf = {};
 
-  /// 편집 중인 id 의 PUT 기준 `updatedAt`. 목록을 다시 읽어도 바꾸지 않는다.
-  final Map<String, String> _editBase = {};
+  /// 편집 한 건. 끝낼 때는 이 표만 푼다. 같은 메모의 다른 편집 기준은 남긴다.
+  final Map<int, _Pin> _pins = {};
+  int _nextPin = 0;
 
-  /// 편집을 연 id → 지금 기준을 둔 id. 409 사본이 되면 사본 id 로 옮긴다.
-  final Map<String, String> _editOpened = {};
-
-  /// 저장이 실패한 변경. 다시 읽은 최신 목록 위에 이 메모만 얹어 보여 주고, 다음 저장도 이것만 보낸다.
-  final Map<String, Memo> _failed = {};
-  final Set<String> _failedRemovals = {};
+  /// 아직 서버에 안 간 변경. 차례를 기다리는 것과 실패한 것을 같이 둔다.
+  /// 기준 `updatedAt` 은 이 변경을 처음 만들 때 값이고, 다시 읽기·편집 닫힘·사본 저장 실패로 바꾸지 않는다.
+  final Map<String, _Pending> _pending = {};
+  final Set<String> _pendingRemovals = {};
 
   /// 읽기를 시작한 뒤 이 값이 늘면, 그 읽기 응답으로 기억한 행을 바꾸지 않는다.
   int _writeEpoch = 0;
@@ -109,20 +108,26 @@ class WebMemoStore {
 
   Future<bool> saveMemos(List<Memo> memos) {
     noteWrite();
+    _stageIncoming(memos);
     return _enqueue(() => _save(memos));
   }
 
   /// 최신 목록에 [changed] 만 얹어 저장한다. [removed] 는 목록에서 뺀다.
   /// [order] 가 있으면 그 id 순서를 쓰고, 내용은 이번 변경·실패분·최신 행만 쓴다.
+  /// [flagsOnly] 면 글·사진·기준 시각은 최신 행(또는 아직 안 간 글)을 두고 표시만 얹는다.
   Future<bool> saveChanges({
     required List<Memo> changed,
     List<String> removed = const [],
     List<String>? order,
+    bool flagsOnly = false,
   }) {
     noteWrite();
-    return _enqueue(
-      () => _saveChanges(changed: changed, removed: removed, order: order),
+    _stageChanges(
+      changed: changed,
+      removed: removed,
+      flagsOnly: flagsOnly,
     );
+    return _enqueue(() => _saveChanges(removed: removed, order: order));
   }
 
   /// 이 화면이 메모를 고쳤다. 이미 떠나 있는 읽기는 행을 덮지 않는다.
@@ -130,26 +135,34 @@ class WebMemoStore {
     _writeEpoch++;
   }
 
-  /// 편집 화면을 열 때 부른다. 기준은 화면이 연 [opened] 에 고정한다.
-  /// 최신 행과 내용이 같으면 그 행의 `updatedAt`, 다르면 [opened] 의 `updatedAt`.
-  /// 행이 아직 없으면 열림만 기록하고, 첫 저장 성공 때 응답의 `updatedAt` 을 기준으로 둔다.
-  void beginEdit(Memo opened) {
+  /// 편집 화면을 열 때 부른다. 돌려준 표만 [endEdit] 로 푼다.
+  /// 연 글이 아직 안 간 변경과 같으면 그 기준을 쓴다. 서버에 없던 로컬 `updatedAt` 은 기준으로 쓰지 않는다.
+  /// 최신 행과 내용이 같으면 그 행의 `updatedAt`, 행이 없으면 빈 기준(첫 저장 성공 때 응답으로 채운다).
+  int beginEdit(Memo opened) {
+    final token = ++_nextPin;
     final id = opened.id;
-    _editOpened[id] = id;
+    final pending = _pending[id];
     final row = _rows[id];
-    if (row == null) return;
-    if (opened.content == row.content) {
-      _editBase[id] = row.updatedAt;
+    final String? base;
+    if (pending != null &&
+        pending.memo.content == opened.content &&
+        listEquals(pending.memo.imageFiles, opened.imageFiles)) {
+      base = pending.baseUpdatedAt;
+    } else if (row == null) {
+      base = null;
+    } else if (opened.content == row.content &&
+        listEquals(opened.imageFiles, Memo.fromJson(row.raw).imageFiles)) {
+      base = row.updatedAt;
     } else {
-      _editBase[id] = opened.updatedAt.toUtc().toIso8601String();
+      base = opened.updatedAt.toUtc().toIso8601String();
     }
+    _pins[token] = _Pin(openedId: id, currentId: id, base: base);
+    return token;
   }
 
-  /// 화면을 닫고 마지막 저장이 끝난 뒤 부른다. 고정 기준을 푼다.
-  void endEdit(String openedId) {
-    final current = _editOpened.remove(openedId);
-    if (current == null) return;
-    _editBase.remove(current);
+  /// 이 [token] 의 편집만 푼다. 같은 메모를 연 다른 편집의 기준은 남긴다.
+  void endEdit(int token) {
+    _pins.remove(token);
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
@@ -171,18 +184,23 @@ class WebMemoStore {
       if (response.status != 200) {
         throw FormatException('Could not read existing memos (${response.status})');
       }
-      // 이 읽기를 보낸 뒤 화면이 메모를 고쳤으면, 늦은 응답으로 행을 되돌리지 않는다.
-      if (seenWrite != _writeEpoch) return _view();
+      // 첫 읽기 전에는 되돌릴 행이 없다. 그 사이 쓰기가 있어도 답을 받아들인다.
+      // 한 번 읽은 뒤에는, 읽기를 보낸 뒤 고친 화면의 늦은 응답으로 행을 되돌리지 않는다.
+      if (_everLoaded && seenWrite != _writeEpoch) return _view();
       final parsed = _parseList(response.body);
       _rows
         ..clear()
         ..addEntries(parsed.map((row) => MapEntry(row.id, row)));
       _forkOf.clear();
       // 편집 중 기준(_editBase)은 다시 읽기로 바꾸지 않는다.
+      final wasFirst = !_everLoaded;
       _everLoaded = true;
       hooks.loaded?.call();
       hooks.authExpired?.call(false);
       if (!_readLatched) hooks.readFailed?.call(false);
+      if (wasFirst && (_pending.isNotEmpty || _pendingRemovals.isNotEmpty)) {
+        await _save(_view());
+      }
       return _view();
     } on _AuthSignal {
       if (throwOnError) {
@@ -205,35 +223,91 @@ class WebMemoStore {
     hooks.readFailed?.call(true);
   }
 
-  Future<bool> _saveChanges({
+  void _stageChanges({
     required List<Memo> changed,
+    required List<String> removed,
+    required bool flagsOnly,
+  }) {
+    for (final id in removed) {
+      _pending.remove(id);
+      _pendingRemovals.add(id);
+    }
+    for (final memo in changed) {
+      if (_pendingRemovals.contains(memo.id)) continue;
+      _stageMemo(memo, flagsOnly: flagsOnly);
+    }
+  }
+
+  /// 검색·완료·휴지통이 넘긴 목록. 글이 같으면 표시만 얹고, 글이 다르면 그 id 의 옛 실패분을 바꾼다.
+  void _stageIncoming(List<Memo> memos) {
+    for (final memo in memos) {
+      if (_pendingRemovals.contains(memo.id)) continue;
+      final existing = _pending[memo.id];
+      final row = _rows[memo.id];
+      final basis = existing?.memo ?? (row == null ? null : Memo.fromJson(row.raw));
+      if (basis != null &&
+          !_textDiffersMemo(memo, basis) &&
+          _flagsDiffer(memo, basis)) {
+        _stageMemo(memo, flagsOnly: true);
+      } else if (basis == null ||
+          _textDiffersMemo(memo, basis) ||
+          _flagsDiffer(memo, basis)) {
+        _stageMemo(memo, flagsOnly: false);
+      }
+    }
+  }
+
+  void _stageMemo(Memo incoming, {required bool flagsOnly}) {
+    final id = incoming.id;
+    final row = _rows[id];
+    final existing = _pending[id];
+    if (flagsOnly) {
+      final basis = existing?.memo ?? (row == null ? null : Memo.fromJson(row.raw));
+      if (basis == null) {
+        _stageMemo(incoming, flagsOnly: false);
+        return;
+      }
+      final merged = _withFlags(basis, incoming);
+      if (existing != null) {
+        if (_samePayload(existing.memo, merged)) return;
+        existing.memo = merged;
+        existing.revision++;
+        return;
+      }
+      _pending[id] = _Pending(
+        memo: merged,
+        baseUpdatedAt: row!.updatedAt,
+        text: false,
+        revision: 1,
+      );
+      return;
+    }
+    if (existing != null) {
+      final merged = _withFlags(incoming, existing.memo);
+      if (_samePayload(existing.memo, merged)) return;
+      existing.memo = merged;
+      if (row == null || _textDiffers(incoming, row)) existing.text = true;
+      existing.revision++;
+      return;
+    }
+    final pin = _newestPin(id);
+    _pending[id] = _Pending(
+      memo: incoming,
+      baseUpdatedAt: pin != null ? pin.base : row?.updatedAt,
+      text: row == null || _textDiffers(incoming, row),
+      revision: 1,
+    );
+  }
+
+  Future<bool> _saveChanges({
     required List<String> removed,
     required List<String>? order,
   }) async {
-    final pending = Map<String, Memo>.of(_failed);
-    final removals = {..._failedRemovals, ...removed};
-    for (final id in removals) {
-      pending.remove(id);
-    }
-    for (final memo in changed) {
-      if (removals.contains(memo.id)) continue;
-      pending[memo.id] = memo;
-    }
+    final removals = {..._pendingRemovals, ...removed};
+    final pending = {for (final entry in _pending.entries) entry.key: entry.value.memo};
     final next = _overlay(pending: pending, removed: removals, order: order);
     final ok = await _save(next);
-    if (ok) {
-      for (final id in pending.keys) {
-        _failed.remove(id);
-      }
-      _failedRemovals.removeAll(removals);
-    } else {
-      _failed
-        ..clear()
-        ..addAll(pending);
-      _failedRemovals
-        ..clear()
-        ..addAll(removals);
-    }
+    if (ok) _pendingRemovals.removeAll(removals);
     return ok;
   }
 
@@ -275,8 +349,12 @@ class WebMemoStore {
 
   /// 화면에 돌려줄 목록. 서버 행 위에 아직 못 저장한 변경만 얹는다.
   List<Memo> _view() {
-    if (_failed.isEmpty && _failedRemovals.isEmpty) return _sortedMemos();
-    return _overlay(pending: _failed, removed: _failedRemovals, order: null);
+    if (_pending.isEmpty && _pendingRemovals.isEmpty) return _sortedMemos();
+    return _overlay(
+      pending: {for (final entry in _pending.entries) entry.key: entry.value.memo},
+      removed: _pendingRemovals,
+      order: null,
+    );
   }
 
   Future<bool> _save(List<Memo> incoming) async {
@@ -319,21 +397,38 @@ class WebMemoStore {
 
       final row = _rows[memo.id];
       final nextSort = sortOf[memo.id] ?? 1;
+      final pending = _pending[memo.id];
+      final flagsOnly = pending != null && !pending.text;
+      final sending = flagsOnly ? pending.memo : memo;
       if (row == null) {
         puts.add(
-          _Put(memo: memo, row: null, sortIndex: nextSort, keepUpdatedAt: false),
+          _Put(
+            memo: sending,
+            row: null,
+            sortIndex: nextSort,
+            keepUpdatedAt: false,
+            baseUpdatedAt: pending?.baseUpdatedAt,
+            usePendingBase: pending != null,
+            flagsOnly: false,
+            revision: pending?.revision ?? 0,
+          ),
         );
         continue;
       }
-      final fieldsChanged = _fieldsDiffer(memo, row);
+      final fieldsChanged = _fieldsDiffer(sending, row);
       final sortChanged = nextSort != row.sortIndex;
       if (!fieldsChanged && !sortChanged) continue;
+      final displayOnly = flagsOnly || !fieldsChanged;
       puts.add(
         _Put(
-          memo: memo,
+          memo: sending,
           row: row,
           sortIndex: nextSort,
-          keepUpdatedAt: !fieldsChanged,
+          keepUpdatedAt: displayOnly,
+          baseUpdatedAt: pending?.baseUpdatedAt,
+          usePendingBase: pending != null,
+          flagsOnly: displayOnly,
+          revision: pending?.revision ?? 0,
         ),
       );
     }
@@ -412,21 +507,79 @@ class WebMemoStore {
       body: {
         'memo': memoJson,
         'sortIndex': put.sortIndex,
-        'baseUpdatedAt': _editBase[put.memo.id] ?? put.row?.updatedAt,
+        'baseUpdatedAt': put.usePendingBase
+            ? put.baseUpdatedAt
+            : put.row?.updatedAt,
       },
     );
     if (_isAuth(response.status)) return const _Outcome(_Status.auth);
     if (response.status == 200) {
       _rememberResponse(response.body, fallback: memoJson, sortIndex: put.sortIndex);
-      _noteEditSaved(put.memo.id);
+      _settlePut(put);
       return const _Outcome(_Status.ok);
     }
     if (response.status == 409) {
       final server = _rememberConflict(response.body, put);
+      if (put.flagsOnly) return _retryFlags(put, server);
       final forkSaved = await _saveFork(put.memo, server);
+      if (forkSaved) _clearPendingIfCurrent(put);
       return _Outcome(_Status.conflict, forkSaved: forkSaved);
     }
     return const _Outcome(_Status.failed);
+  }
+
+  /// 표시만 바꾼 PUT 이 409 면 사본을 만들지 않고, 서버 글에 표시만 얹어 한 번 더 보낸다.
+  Future<_Outcome> _retryFlags(_Put put, _Row? server) async {
+    if (server == null) return const _Outcome(_Status.failed);
+    final overlaid = _withFlags(Memo.fromJson(server.raw), put.memo);
+    final memoJson = _merge(
+      _Put(
+        memo: overlaid,
+        row: server,
+        sortIndex: put.sortIndex,
+        keepUpdatedAt: true,
+        baseUpdatedAt: server.updatedAt,
+        usePendingBase: true,
+        flagsOnly: false,
+        revision: put.revision,
+      ),
+    );
+    final response = await _send(
+      'PUT',
+      '/api/memos/${overlaid.id}',
+      body: {
+        'memo': memoJson,
+        'sortIndex': put.sortIndex,
+        'baseUpdatedAt': server.updatedAt,
+      },
+    );
+    if (_isAuth(response.status)) return const _Outcome(_Status.auth);
+    if (response.status == 200) {
+      _rememberResponse(response.body, fallback: memoJson, sortIndex: put.sortIndex);
+      _settlePut(put);
+      return const _Outcome(_Status.ok);
+    }
+    if (response.status == 409) _rememberConflict(response.body, put);
+    return const _Outcome(_Status.failed);
+  }
+
+  void _settlePut(_Put put) {
+    _noteEditSaved(put.memo.id);
+    final pending = _pending[put.memo.id];
+    if (pending == null) return;
+    if (pending.revision == put.revision) {
+      _pending.remove(put.memo.id);
+      return;
+    }
+    final row = _rows[put.memo.id];
+    if (row != null) pending.baseUpdatedAt = row.updatedAt;
+  }
+
+  void _clearPendingIfCurrent(_Put put) {
+    final pending = _pending[put.memo.id];
+    if (pending != null && pending.revision == put.revision) {
+      _pending.remove(put.memo.id);
+    }
   }
 
   Future<bool> _saveFork(Memo mine, _Row? server) async {
@@ -467,28 +620,65 @@ class WebMemoStore {
   }
 
   void _noteEditSaved(String id) {
-    if (!_editing(id)) return;
     final row = _rows[id];
     if (row == null) return;
-    _editBase[id] = row.updatedAt;
+    for (final pin in _pins.values) {
+      if (pin.currentId == id) pin.base = row.updatedAt;
+    }
   }
 
-  bool _editing(String id) {
-    if (_editBase.containsKey(id)) return true;
-    for (final current in _editOpened.values) {
-      if (current == id) return true;
+  _Pin? _newestPin(String id) {
+    _Pin? found;
+    var best = -1;
+    for (final entry in _pins.entries) {
+      final pin = entry.value;
+      if (pin.currentId != id && pin.openedId != id) continue;
+      if (entry.key >= best) {
+        best = entry.key;
+        found = pin;
+      }
     }
-    return false;
+    return found;
   }
 
   void _moveEditPin(String fromId, String toId) {
-    if (!_editBase.containsKey(fromId)) return;
-    _editBase.remove(fromId);
     final row = _rows[toId];
-    if (row != null) _editBase[toId] = row.updatedAt;
-    for (final opened in _editOpened.keys.toList()) {
-      if (_editOpened[opened] == fromId) _editOpened[opened] = toId;
+    for (final pin in _pins.values) {
+      if (pin.currentId != fromId && pin.openedId != fromId) continue;
+      pin.currentId = toId;
+      if (row != null) pin.base = row.updatedAt;
     }
+  }
+
+  Memo _withFlags(Memo basis, Memo flags) {
+    return basis.copyWith(
+      isFavorite: flags.isFavorite,
+      deletedAt: flags.deletedAt,
+      doneAt: flags.doneAt,
+      favoriteAnchorId: flags.favoriteAnchorId,
+    );
+  }
+
+  bool _textDiffers(Memo memo, _Row row) {
+    final stored = Memo.fromJson(row.raw);
+    return memo.content != stored.content ||
+        !listEquals(memo.imageFiles, stored.imageFiles);
+  }
+
+  bool _textDiffersMemo(Memo memo, Memo basis) {
+    return memo.content != basis.content ||
+        !listEquals(memo.imageFiles, basis.imageFiles);
+  }
+
+  bool _flagsDiffer(Memo a, Memo b) {
+    return a.isFavorite != b.isFavorite ||
+        a.deletedAt != b.deletedAt ||
+        a.doneAt != b.doneAt ||
+        a.favoriteAnchorId != b.favoriteAnchorId;
+  }
+
+  bool _samePayload(Memo a, Memo b) {
+    return !_textDiffersMemo(a, b) && !_flagsDiffer(a, b);
   }
 
   List<_Row> _parseList(String body) {
@@ -795,12 +985,42 @@ class _Put {
     required this.row,
     required this.sortIndex,
     required this.keepUpdatedAt,
+    this.baseUpdatedAt,
+    this.usePendingBase = false,
+    this.flagsOnly = false,
+    this.revision = 0,
   });
 
   final Memo memo;
   final _Row? row;
   final double sortIndex;
   final bool keepUpdatedAt;
+  final String? baseUpdatedAt;
+  final bool usePendingBase;
+  final bool flagsOnly;
+  final int revision;
+}
+
+class _Pin {
+  _Pin({required this.openedId, required this.currentId, required this.base});
+
+  final String openedId;
+  String currentId;
+  String? base;
+}
+
+class _Pending {
+  _Pending({
+    required this.memo,
+    required this.baseUpdatedAt,
+    required this.text,
+    required this.revision,
+  });
+
+  Memo memo;
+  String? baseUpdatedAt;
+  bool text;
+  int revision;
 }
 
 enum _Status { ok, auth, conflict, failed }

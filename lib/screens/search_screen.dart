@@ -196,7 +196,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce?.cancel();
     _searchTicket++;
     setState(() => _semanticBusy = false);
-    MemoStorage.beginWebEdit(memo);
+    final editToken = MemoStorage.beginWebEdit(memo);
     try {
       await Navigator.push<void>(
         context,
@@ -221,7 +221,7 @@ class _SearchScreenState extends State<SearchScreen> {
       );
       await _webEditSave;
     } finally {
-      MemoStorage.endWebEdit(memo.id);
+      MemoStorage.endWebEdit(editToken);
     }
     if (!mounted) return;
     await _runSearch(_controller.text);

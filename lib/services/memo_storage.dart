@@ -48,10 +48,11 @@ class MemoStorage {
     ),
   );
 
-  /// 웹 편집을 열 때. 화면이 연 [memo] 의 기준 `updatedAt` 을 고정한다. 폰에서는 아무것도 하지 않는다.
-  static void beginWebEdit(Memo memo) {
-    if (!kIsWeb) return;
-    _webMemos.beginEdit(memo);
+  /// 웹 편집을 열 때. 화면이 연 [memo] 의 기준 `updatedAt` 을 고정하고 그 표만 돌려준다.
+  /// 폰에서는 0 을 돌려주고 아무것도 하지 않는다.
+  static int beginWebEdit(Memo memo) {
+    if (!kIsWeb) return 0;
+    return _webMemos.beginEdit(memo);
   }
 
   /// 웹 화면이 메모를 고쳤다. 이미 보낸 읽기는 그 응답으로 목록을 갈지 않는다. 폰에서는 아무것도 하지 않는다.
@@ -68,19 +69,21 @@ class MemoStorage {
     required List<Memo> changed,
     List<String> removed = const [],
     List<String>? order,
+    bool flagsOnly = false,
   }) {
     if (!kIsWeb) return saveMemos(changed);
     return _webMemos.saveChanges(
       changed: changed,
       removed: removed,
       order: order,
+      flagsOnly: flagsOnly,
     );
   }
 
-  /// 웹 편집을 닫고 마지막 저장이 끝난 뒤. 고정 기준을 푼다. 폰에서는 아무것도 하지 않는다.
-  static void endWebEdit(String id) {
-    if (!kIsWeb) return;
-    _webMemos.endEdit(id);
+  /// 웹 편집을 닫고 마지막 저장이 끝난 뒤. 이 [token] 의 기준만 푼다. 폰에서는 아무것도 하지 않는다.
+  static void endWebEdit(int token) {
+    if (!kIsWeb || token == 0) return;
+    _webMemos.endEdit(token);
   }
 
   // 읽기에 실패한 prefs 인스턴스. 앱에서는 프로세스당 하나뿐이라 「앱을 다시 켤 때까지」

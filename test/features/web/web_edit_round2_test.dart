@@ -140,8 +140,8 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit(opened);
-    desk.store.endEdit('a');
+    final token = desk.store.beginEdit(opened);
+    desk.store.endEdit(token);
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     await desk.store.loadMemos();
     final edited = opened.copyWith(
@@ -156,7 +156,7 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit(opened);
+    final token = desk.store.beginEdit(opened);
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     final latest = await desk.store.loadMemos();
     final mine = opened.copyWith(
@@ -182,7 +182,7 @@ void main() {
         .map((entry) => (entry['memo'] as Map)['content'] as String)
         .singleWhere((text) => text.contains('이어서'));
     expect(savedFork, contains('내 글 이어서'));
-    desk.store.endEdit('a');
+    desk.store.endEdit(token);
   });
 
   test('손대지 않은 메모는 옛 글로 되돌리지 않는다', () async {

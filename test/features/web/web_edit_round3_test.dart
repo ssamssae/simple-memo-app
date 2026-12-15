@@ -72,7 +72,7 @@ void main() {
     );
     await store.loadMemos();
     final created = Memo.create(content: '새 글');
-    store.beginEdit(created);
+    final token = store.beginEdit(created);
     expect(await store.saveChanges(changed: [created]), isTrue);
     final savedAt = (rows[created.id]!['memo'] as Map)['updatedAt'];
     rows[created.id] = row('새', '새 글 — 다른 기기에서 고침', otherAt, 2);
@@ -96,7 +96,7 @@ void main() {
       rows.values.map((entry) => (entry['memo'] as Map)['content'] as String),
       contains(contains('새 글 더')),
     );
-    store.endEdit(created.id);
+    store.endEdit(token);
   });
 
   test('화면이 연 옛 글의 시각으로 고정해 다른 기기 글을 덮지 않는다', () async {
