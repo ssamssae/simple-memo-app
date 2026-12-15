@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -199,7 +200,7 @@ class _TrashScreenState extends State<TrashScreen> {
                   final memo = _trash[index];
                   return TossSurfaceCard(
                     child: ListTile(
-                      leading: memo.hasImages
+                      leading: memo.hasImages && !kIsWeb
                           ? AttachmentThumbnail(fileName: memo.imageFiles.first)
                           : null,
                       contentPadding: const EdgeInsets.symmetric(

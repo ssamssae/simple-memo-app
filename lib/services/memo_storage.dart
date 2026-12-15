@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../features/memos/services/attachment_store.dart';
 import '../features/memos/services/todo_memo_migration.dart';
+import '../features/web/services/web_memo_store.dart';
 import '../models/memo.dart';
 import 'snapshot_store.dart';
 
@@ -22,6 +23,31 @@ class MemoStorage {
   /// 한 번 켜지면 앱을 다시 켤 때까지 그대로다(그동안 저장도 막힌다).
   static final ValueNotifier<bool> readFailed = ValueNotifier<bool>(false);
 
+  /// 웹에서만 쓴다. 폰 저장은 이 값을 바꾸지 않는다.
+  static bool webHasLoaded = false;
+  static bool webHoldLocal = false;
+  static final ValueNotifier<bool> webAuthExpired = ValueNotifier<bool>(false);
+  static final ValueNotifier<bool> webSaveFailed = ValueNotifier<bool>(false);
+  static final ValueNotifier<int> webConflictTick = ValueNotifier<int>(0);
+  static final ValueNotifier<int> webListEpoch = ValueNotifier<int>(0);
+  static final ValueNotifier<WebMemoRewrite?> webRewrite =
+      ValueNotifier<WebMemoRewrite?>(null);
+
+  static WebMemoStore? _webStore;
+
+  static WebMemoStore get _webMemos => _webStore ??= WebMemoStore(
+    hooks: WebMemoHooks(
+      readFailed: (value) => readFailed.value = value,
+      authExpired: (value) => webAuthExpired.value = value,
+      saveFailed: (value) => webSaveFailed.value = value,
+      holdLocal: (value) => webHoldLocal = value,
+      loaded: () => webHasLoaded = true,
+      conflict: () => webConflictTick.value++,
+      listChanged: () => webListEpoch.value++,
+      rewrite: (rewrite) => webRewrite.value = rewrite,
+    ),
+  );
+
   // 읽기에 실패한 prefs 인스턴스. 앱에서는 프로세스당 하나뿐이라 「앱을 다시 켤 때까지」
   // 저장을 막는다. 시험은 setMockInitialValues 로 새 인스턴스를 받으므로 시험끼리 번지지 않는다.
   // 한 번 실패한 뒤 다시 읽기에 성공해도 풀지 않는다 — 실패 때 빈 목록을 받은 화면이
@@ -33,6 +59,7 @@ class MemoStorage {
       _failedWithoutPrefs || (prefs != null && identical(prefs, _failedIn));
 
   static Future<List<Memo>> loadMemos({bool throwOnError = false}) async {
+    if (kIsWeb) return _webMemos.loadMemos(throwOnError: throwOnError);
     // 옛 할 일 탭의 할 일을 처음 한 번 메모로 옮긴다 (T-261113-024). 모든 화면이
     // 이 길로 메모를 읽으므로 여기서 하면 어느 화면이 먼저 열려도 빠짐이 없다.
     try {
@@ -132,6 +159,7 @@ class MemoStorage {
   }
 
   static Future<bool> saveMemos(List<Memo> memos) async {
+    if (kIsWeb) return _webMemos.saveMemos(memos);
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_isBlocked(prefs)) {

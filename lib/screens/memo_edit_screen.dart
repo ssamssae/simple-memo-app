@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/memo.dart';
+import '../services/memo_storage.dart';
 import '../services/settings_service.dart';
 import '../utils/app_palette.dart';
 import '../widgets/toss_surface_card.dart';
@@ -114,12 +115,14 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     _contentController.addListener(_clampSelectionTrailingNewline);
     _contentController.addListener(_scheduleAutoSave);
     WidgetsBinding.instance.addObserver(this);
+    if (kIsWeb) MemoStorage.webRewrite.addListener(_applyWebRewrite);
     // 「흔들어서 되돌리기」는 없앴다 (T-261203-143): 위 막대의 되돌리기·다시실행과 같은 일이고,
     // 안드로이드에서도 아이폰 모양 창이 떴고, 폰을 들고 걷다가 잘못 뜰 수 있었다.
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webRewrite.removeListener(_applyWebRewrite);
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
     _contentController.removeListener(_scheduleAutoSave);
@@ -216,6 +219,17 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   // 꽂혀, 지워도 오른쪽 잔여가 남아 재진입마다 부활하는 것처럼 보인다
   // (T-260718-021 실기기 영상 판독). 저장 시 라인별로 걷어낸다 — 문장 중간
   // 공백과 라인 앞 들여쓰기는 보존 (_clampSelectionTrailingNewline 철학과 동일).
+  void _applyWebRewrite() {
+    final rewrite = MemoStorage.webRewrite.value;
+    if (rewrite == null || !mounted) return;
+    final currentId = _autoSaved?.id ?? widget.memo?.id;
+    if (currentId != rewrite.fromId) return;
+    _autoSaved = rewrite.memo.copyWith(
+      content: _normalizeContent(_contentController.text),
+      imageFiles: List<String>.from(_imageFiles),
+    );
+  }
+
   String _normalizeContent(String raw) {
     return ChecklistText.normalizeStoredContent(raw);
   }
@@ -999,7 +1013,9 @@ class _MemoEditScreenState extends State<MemoEditScreen>
         // 「체크리스트 버튼은 없애자」, T-261113-032). 옛 메모의 ☐ 줄 표시·누르기는 그대로.
         // 강조색을 꽉 채운 단추는 위 막대 「저장」 하나만 둔다 — 사진 추가는 한 단 뜬 면에
         // 강조색 아이콘 (T-261204-033, 점검 기준표 [8]).
-        floatingActionButton: FloatingActionButton.small(
+        floatingActionButton: kIsWeb
+            ? null
+            : FloatingActionButton.small(
           heroTag: null,
           backgroundColor: palette.elevatedSurface,
           foregroundColor: palette.accent,
@@ -1143,7 +1159,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
                                         editableTextState
                                             .contextMenuButtonItems,
                                       );
-                                  if (!Platform.isIOS) {
+                                  if (kIsWeb || !Platform.isIOS) {
                                     for (var i = 0; i < items.length; i++) {
                                       if (items[i].type ==
                                           ContextMenuButtonType.paste) {
@@ -1233,7 +1249,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
                               ],
                             ),
                             // 사진 0장이면 위젯 자체를 넣지 않는다 → 기존 레이아웃 무변경.
-                            if (_imageFiles.isNotEmpty)
+                            if (_imageFiles.isNotEmpty && !kIsWeb)
                               AttachmentStrip(
                                 fileNames: _imageFiles,
                                 horizontalPadding: _cardPadding,

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../features/memos/screens/done_memos_screen.dart';
@@ -94,7 +95,7 @@ class _HomeShellState extends State<HomeShell> {
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const AdBanner(),
+          if (!kIsWeb) const AdBanner(),
           BottomNavigationBar(
             currentIndex: barCurrent,
             onTap: _onBarTapped,

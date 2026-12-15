@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -546,7 +547,7 @@ class _DoneRow extends StatelessWidget {
                           onTap: onToggle,
                           semanticLabel: memo.firstLine,
                         ),
-                      if (memo.hasImages)
+                      if (memo.hasImages && !kIsWeb)
                         Padding(
                           padding: const EdgeInsets.only(right: 10),
                           child: AttachmentThumbnail(

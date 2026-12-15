@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -59,7 +60,7 @@ class _SearchScreenState extends State<SearchScreen> {
   SemanticSearchCoordinator _buildSemanticCoordinator() {
     final policy = SemanticEnginePolicy.configured;
     MiniLmEmbeddingEngine? onDeviceEngine;
-    if (policy == SemanticEnginePolicy.ondevicePreferred) {
+    if (!kIsWeb && policy == SemanticEnginePolicy.ondevicePreferred) {
       final runtime = MethodChannelMiniLmRuntime();
       final installer = MiniLmModelInstaller(
         freeSpaceProvider: runtime.availableBytes,
@@ -465,7 +466,7 @@ class _SearchResultCard extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 10),
                   child: Icon(Icons.star, size: 18, color: palette.accent),
                 ),
-              if (memo.hasImages)
+              if (memo.hasImages && !kIsWeb)
                 Padding(
                   padding: const EdgeInsets.only(right: 10),
                   child: AttachmentThumbnail(

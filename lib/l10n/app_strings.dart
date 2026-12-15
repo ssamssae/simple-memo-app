@@ -342,6 +342,21 @@ class AppStrings {
       '메모를 불러오지 못해 지금은 저장하지 않았어요. 앱을 다시 열어 주세요.';
   String get memoReadFailedOk => '확인';
 
+  // 웹 저장 (T-261215-176). 폰 화면은 이 문구를 쓰지 않는다.
+  String get webSaveFailed => isEnglish
+      ? 'Could not save to the server. Your writing is still on this screen.'
+      : '서버에 저장하지 못했어요. 쓰던 글은 화면에 그대로 있어요.';
+  String get webLoginExpiredTitle =>
+      isEnglish ? 'Sign in again' : '다시 로그인해 주세요';
+  String get webLoginExpiredBody => isEnglish
+      ? 'Sign-in expired. Your writing is still here. Sign in again to save it.'
+      : '로그인이 만료됐어요. 쓰던 글은 지우지 않았어요. 다시 로그인하면 저장할 수 있어요.';
+  String get webConflictMarker =>
+      isEnglish ? '(Conflict copy)' : '(충돌 사본)';
+  String get webConflictKept => isEnglish
+      ? 'The server copy was kept. Your writing was saved as "(Conflict copy)".'
+      : '서버 글은 그대로 두고, 내 글은 「(충돌 사본)」으로 남겼어요.';
+
   // 메모 편집 화면
   String get redo => isEnglish ? 'Redo' : '다시실행';
   String get undoAction => isEnglish ? 'Undo' : '실행취소';

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -57,7 +58,7 @@ class MemoListScreenState extends State<MemoListScreen>
   bool _isLoading = true;
   final ScrollController _listScrollController = ScrollController();
   final ValueNotifier<int> _closeSwipeNotifier = ValueNotifier(0);
-  final AppReviewService _appReviewService = AppReviewService();
+  AppReviewService? _reviewService;
   final Set<String> _openSwipeIds = {};
   bool _buttonTapped = false;
   Offset? _pointerDownPos;
@@ -255,7 +256,7 @@ class MemoListScreenState extends State<MemoListScreen>
       // MemoStorage.readFailed 로 따로 알린다, T-261202-105) 빈 목록 = 「메모 0개」와
       // 구분이 안 되고, 그 상태에서 돌리면 1일 넘은 첨부 전부가 지워진다 (Task 3 리뷰 지적).
       final store = AttachmentStore.maybeInstance;
-      if (store != null && !_orphanSweepDone) {
+      if (!kIsWeb && store != null && !_orphanSweepDone) {
         _orphanSweepDone = true;
         if (memos.isNotEmpty) {
           try {
@@ -268,12 +269,18 @@ class MemoListScreenState extends State<MemoListScreen>
         }
       }
       if (!mounted) return;
-      setState(() {
-        _memos = memos;
-        _ensureGroupOrder();
-        _isLoading = false;
-      });
-      if (MemoStorage.readFailed.value) _showReadFailedNotice();
+      final holdLocal =
+          kIsWeb && MemoStorage.webHoldLocal && _memos.isNotEmpty;
+      if (!holdLocal) {
+        setState(() {
+          _memos = memos;
+          _ensureGroupOrder();
+          _isLoading = false;
+        });
+      } else {
+        setState(() => _isLoading = false);
+      }
+      _showLoadNotices();
     } catch (e) {
       debugPrint('[_loadMemos] $e');
       if (!mounted) return;
@@ -294,21 +301,76 @@ class MemoListScreenState extends State<MemoListScreen>
   }
 
   Future<void> _saveMemos() async {
+    final conflictsBefore = MemoStorage.webConflictTick.value;
+    final epochBefore = MemoStorage.webListEpoch.value;
     final saved = await MemoStorage.saveMemos(_memos);
-    // 저장값을 읽지 못해 저장이 막혔다 — 저장된 줄 알지 않게 알린다 (T-261202-105).
-    if (!saved && MemoStorage.readFailed.value && mounted) {
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(AppStrings.of(context).memoReadFailedSaveBlocked),
-        ),
-      );
+    if (!mounted) return;
+    if (kIsWeb && MemoStorage.webListEpoch.value != epochBefore) {
+      final fresh = await MemoStorage.loadMemos();
+      if (!mounted) return;
+      if (!MemoStorage.webHoldLocal) {
+        setState(() {
+          _memos = fresh;
+          _ensureGroupOrder();
+        });
+      }
     }
+    if (kIsWeb && MemoStorage.webAuthExpired.value) {
+      _showWebSnack(AppStrings.of(context).webLoginExpiredBody);
+      return;
+    }
+    // 저장값을 읽지 못해 저장이 막혔다 — 저장된 줄 알지 않게 알린다 (T-261202-105).
+    if (!saved && MemoStorage.readFailed.value) {
+      _showWebSnack(AppStrings.of(context).memoReadFailedSaveBlocked);
+      return;
+    }
+    if (kIsWeb && !saved) {
+      _showWebSnack(AppStrings.of(context).webSaveFailed);
+      return;
+    }
+    if (kIsWeb && MemoStorage.webConflictTick.value != conflictsBefore) {
+      _showWebSnack(AppStrings.of(context).webConflictKept);
+    }
+  }
+
+  void _showWebSnack(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
   }
 
   // 저장된 메모를 읽지 못했을 때 한 번 안내한다. 저장은 MemoStorage 가 막는다.
   bool _readFailedNoticeShown = false;
+
+  void _showLoadNotices() {
+    if (kIsWeb && MemoStorage.webAuthExpired.value) {
+      _showAuthNotice();
+      return;
+    }
+    if (MemoStorage.readFailed.value) _showReadFailedNotice();
+  }
+
+  bool _authNoticeShown = false;
+
+  void _showAuthNotice() {
+    if (_authNoticeShown || !mounted) return;
+    _authNoticeShown = true;
+    final strings = AppStrings.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.webLoginExpiredTitle),
+        content: Text(strings.webLoginExpiredBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(strings.memoReadFailedOk),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _showReadFailedNotice() {
     if (_readFailedNoticeShown || !mounted) return;
@@ -330,11 +392,12 @@ class MemoListScreenState extends State<MemoListScreen>
   }
 
   Future<void> _maybeRequestReviewAfterMemoSaved() async {
+    if (kIsWeb) return;
     final shouldRequest = await SettingsService.instance
         .recordMemoSavedForReviewPrompt();
     if (!shouldRequest || !mounted) return;
     await (widget.requestReviewPrompt ??
-        _appReviewService.requestInAppReview)();
+        (_reviewService ??= AppReviewService()).requestInAppReview)();
   }
 
   // soft-delete 복구(UNDO): 해당 id 들의 deletedAt 만 지운다. 제자리 마킹이라
@@ -483,10 +546,14 @@ class MemoListScreenState extends State<MemoListScreen>
           memo: _memos[index],
           onSave: (updatedMemo) {
             if (!mounted) return;
-            final currentIndex = _memos.indexWhere((m) => m.id == memoId);
-            if (currentIndex == -1) return;
             setState(() {
-              _memos[currentIndex] = updatedMemo;
+              final byUpdated = _memos.indexWhere((m) => m.id == updatedMemo.id);
+              if (byUpdated != -1) {
+                _memos[byUpdated] = updatedMemo;
+                return;
+              }
+              final opened = _memos.indexWhere((m) => m.id == memoId);
+              if (opened != -1) _memos[opened] = updatedMemo;
             });
             _saveMemos();
           },
@@ -1219,7 +1286,7 @@ class _MemoSwipeItemState extends State<_MemoSwipeItem> {
                               ),
                             ),
                           ),
-                        if (widget.memo.hasImages)
+                        if (widget.memo.hasImages && !kIsWeb)
                           Padding(
                             padding: const EdgeInsets.only(right: 10),
                             child: AttachmentThumbnail(
