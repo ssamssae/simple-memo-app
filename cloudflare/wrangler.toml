@@ -1,0 +1,22 @@
+# 메모요 웹판. Pages 프로젝트 루트는 이 폴더(cloudflare/)다.
+# 바인딩 이름은 DB, PHOTOS 만 확정한다.
+# id, 메일, 팀 주소는 자리표시다. 실제 값을 이 파일에 넣지 않는다.
+name = "memo-web"
+compatibility_date = "2025-09-01"
+pages_build_output_dir = "public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "REPLACE_ME"
+database_id = "REPLACE_ME"
+preview_database_id = "REPLACE_ME"
+
+[[kv_namespaces]]
+binding = "PHOTOS"
+id = "REPLACE_ME"
+preview_id = "REPLACE_ME"
+
+[vars]
+ACCESS_TEAM_DOMAIN = "REPLACE_ME"
+ACCESS_AUD = "REPLACE_ME"
+ALLOWED_EMAIL = "REPLACE_ME"
