@@ -196,7 +196,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce?.cancel();
     _searchTicket++;
     setState(() => _semanticBusy = false);
-    MemoStorage.beginWebEdit(memo.id);
+    MemoStorage.beginWebEdit(memo);
     try {
       await Navigator.push<void>(
         context,

@@ -77,7 +77,7 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit('a');
+    desk.store.beginEdit(opened);
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     await desk.store.loadMemos();
     desk.puts.clear();
@@ -102,8 +102,8 @@ void main() {
   test('최신 행과 같으면 고정 중에도 PUT 하지 않는다', () async {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
-    await desk.store.loadMemos();
-    desk.store.beginEdit('a');
+    final opened = (await desk.store.loadMemos()).single;
+    desk.store.beginEdit(opened);
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     final latest = await desk.store.loadMemos();
     desk.puts.clear();
@@ -116,7 +116,7 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit('a');
+    desk.store.beginEdit(opened);
     final firstAt = DateTime.utc(2026, 12, 15, 3);
     expect(
       await desk.store.saveMemos([
@@ -140,7 +140,7 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit('a');
+    desk.store.beginEdit(opened);
     desk.store.endEdit('a');
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     await desk.store.loadMemos();
@@ -156,7 +156,7 @@ void main() {
     final rows = {'a': row('a', '원본', openedAt, 1)};
     final desk = openDesk(rows);
     final opened = (await desk.store.loadMemos()).single;
-    desk.store.beginEdit('a');
+    desk.store.beginEdit(opened);
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     final latest = await desk.store.loadMemos();
     final mine = opened.copyWith(
@@ -192,7 +192,7 @@ void main() {
     };
     final desk = openDesk(rows);
     final opened = await desk.store.loadMemos();
-    desk.store.beginEdit('a');
+    desk.store.beginEdit(opened.singleWhere((memo) => memo.id == 'a'));
     rows['b'] = row('b', '둘째 — 다른 기기에서 고침', otherAt, 2);
     final latest = await desk.store.loadMemos();
     final edited = opened

@@ -218,7 +218,7 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   }
 
   Future<void> _open(Memo memo) async {
-    MemoStorage.beginWebEdit(memo.id);
+    MemoStorage.beginWebEdit(memo);
     Future<void>? saving;
     try {
       await Navigator.push<void>(

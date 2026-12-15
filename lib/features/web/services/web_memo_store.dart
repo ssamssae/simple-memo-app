@@ -83,29 +83,66 @@ class WebMemoStore {
 
   /// 편집을 연 id → 지금 기준을 둔 id. 409 사본이 되면 사본 id 로 옮긴다.
   final Map<String, String> _editOpened = {};
+
+  /// 저장이 실패한 변경. 다시 읽은 최신 목록 위에 이 메모만 얹어 보여 주고, 다음 저장도 이것만 보낸다.
+  final Map<String, Memo> _failed = {};
+  final Set<String> _failedRemovals = {};
+
+  /// 읽기를 시작한 뒤 이 값이 늘면, 그 읽기 응답으로 기억한 행을 바꾸지 않는다.
+  int _writeEpoch = 0;
   bool _everLoaded = false;
   bool _readLatched = false;
   Future<void> _queue = Future<void>.value();
 
-  /// 마지막으로 기억한 목록. 시험이 서버 왕복 없이 결과를 본다.
+  /// 마지막으로 기억한 서버 목록. 실패한 로컬 변경은 섞지 않는다.
   List<Memo> get cachedMemos => _sortedMemos();
+
+  /// 화면이 읽기를 시작한 시각. 그 뒤 [noteWrite] 가 있으면 그 응답으로 목록을 갈지 않는다.
+  int get writeGeneration => _writeEpoch;
 
   Uri get _root => _origin ?? Uri.base;
 
   Future<List<Memo>> loadMemos({bool throwOnError = false}) {
-    return _enqueue(() => _load(throwOnError: throwOnError));
+    final seen = _writeEpoch;
+    return _enqueue(() => _load(throwOnError: throwOnError, seenWrite: seen));
   }
 
   Future<bool> saveMemos(List<Memo> memos) {
+    noteWrite();
     return _enqueue(() => _save(memos));
   }
 
-  /// 편집 화면을 열 때 부른다. 이 id 의 기준은 지금 행의 `updatedAt` 으로 고정된다.
-  void beginEdit(String id) {
+  /// 최신 목록에 [changed] 만 얹어 저장한다. [removed] 는 목록에서 뺀다.
+  /// [order] 가 있으면 그 id 순서를 쓰고, 내용은 이번 변경·실패분·최신 행만 쓴다.
+  Future<bool> saveChanges({
+    required List<Memo> changed,
+    List<String> removed = const [],
+    List<String>? order,
+  }) {
+    noteWrite();
+    return _enqueue(
+      () => _saveChanges(changed: changed, removed: removed, order: order),
+    );
+  }
+
+  /// 이 화면이 메모를 고쳤다. 이미 떠나 있는 읽기는 행을 덮지 않는다.
+  void noteWrite() {
+    _writeEpoch++;
+  }
+
+  /// 편집 화면을 열 때 부른다. 기준은 화면이 연 [opened] 에 고정한다.
+  /// 최신 행과 내용이 같으면 그 행의 `updatedAt`, 다르면 [opened] 의 `updatedAt`.
+  /// 행이 아직 없으면 열림만 기록하고, 첫 저장 성공 때 응답의 `updatedAt` 을 기준으로 둔다.
+  void beginEdit(Memo opened) {
+    final id = opened.id;
+    _editOpened[id] = id;
     final row = _rows[id];
     if (row == null) return;
-    _editOpened[id] = id;
-    _editBase[id] = row.updatedAt;
+    if (opened.content == row.content) {
+      _editBase[id] = row.updatedAt;
+    } else {
+      _editBase[id] = opened.updatedAt.toUtc().toIso8601String();
+    }
   }
 
   /// 화면을 닫고 마지막 저장이 끝난 뒤 부른다. 고정 기준을 푼다.
@@ -121,7 +158,10 @@ class WebMemoStore {
     return result;
   }
 
-  Future<List<Memo>> _load({required bool throwOnError}) async {
+  Future<List<Memo>> _load({
+    required bool throwOnError,
+    required int seenWrite,
+  }) async {
     try {
       final response = await _send('GET', '/api/memos');
       if (_isAuth(response.status)) {
@@ -131,6 +171,8 @@ class WebMemoStore {
       if (response.status != 200) {
         throw FormatException('Could not read existing memos (${response.status})');
       }
+      // 이 읽기를 보낸 뒤 화면이 메모를 고쳤으면, 늦은 응답으로 행을 되돌리지 않는다.
+      if (seenWrite != _writeEpoch) return _view();
       final parsed = _parseList(response.body);
       _rows
         ..clear()
@@ -141,12 +183,12 @@ class WebMemoStore {
       hooks.loaded?.call();
       hooks.authExpired?.call(false);
       if (!_readLatched) hooks.readFailed?.call(false);
-      return _sortedMemos();
+      return _view();
     } on _AuthSignal {
       if (throwOnError) {
         throw const FormatException('Could not read existing memos');
       }
-      return _everLoaded ? _sortedMemos() : const [];
+      return _everLoaded ? _view() : const [];
     } catch (e) {
       debugPrint('[WebMemoStore.load] failed');
       if (!_everLoaded) _latchReadFailure();
@@ -154,13 +196,87 @@ class WebMemoStore {
         if (e is FormatException) rethrow;
         throw const FormatException('Could not read existing memos');
       }
-      return _everLoaded ? _sortedMemos() : const [];
+      return _everLoaded ? _view() : const [];
     }
   }
 
   void _latchReadFailure() {
     _readLatched = true;
     hooks.readFailed?.call(true);
+  }
+
+  Future<bool> _saveChanges({
+    required List<Memo> changed,
+    required List<String> removed,
+    required List<String>? order,
+  }) async {
+    final pending = Map<String, Memo>.of(_failed);
+    final removals = {..._failedRemovals, ...removed};
+    for (final id in removals) {
+      pending.remove(id);
+    }
+    for (final memo in changed) {
+      if (removals.contains(memo.id)) continue;
+      pending[memo.id] = memo;
+    }
+    final next = _overlay(pending: pending, removed: removals, order: order);
+    final ok = await _save(next);
+    if (ok) {
+      for (final id in pending.keys) {
+        _failed.remove(id);
+      }
+      _failedRemovals.removeAll(removals);
+    } else {
+      _failed
+        ..clear()
+        ..addAll(pending);
+      _failedRemovals
+        ..clear()
+        ..addAll(removals);
+    }
+    return ok;
+  }
+
+  /// 서버가 기억한 목록 위에, 이번 변경과 이전에 실패한 변경만 얹는다.
+  List<Memo> _overlay({
+    required Map<String, Memo> pending,
+    required Set<String> removed,
+    required List<String>? order,
+  }) {
+    final latest = _sortedMemos();
+    final byId = <String, Memo>{};
+    for (final memo in latest) {
+      if (removed.contains(memo.id)) continue;
+      byId[memo.id] = pending[memo.id] ?? memo;
+    }
+    for (final memo in pending.values) {
+      if (removed.contains(memo.id)) continue;
+      byId.putIfAbsent(memo.id, () => memo);
+    }
+    final next = <Memo>[];
+    final seen = <String>{};
+    if (order != null) {
+      for (final id in order) {
+        final item = byId[id];
+        if (item == null || !seen.add(id)) continue;
+        next.add(item);
+      }
+    }
+    for (final memo in latest) {
+      final item = byId[memo.id];
+      if (item == null || !seen.add(memo.id)) continue;
+      next.add(item);
+    }
+    for (final memo in byId.values) {
+      if (seen.add(memo.id)) next.add(memo);
+    }
+    return next;
+  }
+
+  /// 화면에 돌려줄 목록. 서버 행 위에 아직 못 저장한 변경만 얹는다.
+  List<Memo> _view() {
+    if (_failed.isEmpty && _failedRemovals.isEmpty) return _sortedMemos();
+    return _overlay(pending: _failed, removed: _failedRemovals, order: null);
   }
 
   Future<bool> _save(List<Memo> incoming) async {
@@ -351,10 +467,18 @@ class WebMemoStore {
   }
 
   void _noteEditSaved(String id) {
-    if (!_editBase.containsKey(id)) return;
+    if (!_editing(id)) return;
     final row = _rows[id];
     if (row == null) return;
     _editBase[id] = row.updatedAt;
+  }
+
+  bool _editing(String id) {
+    if (_editBase.containsKey(id)) return true;
+    for (final current in _editOpened.values) {
+      if (current == id) return true;
+    }
+    return false;
   }
 
   void _moveEditPin(String fromId, String toId) {
