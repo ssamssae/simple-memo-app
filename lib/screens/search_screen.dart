@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,6 +12,7 @@ import '../features/memos/services/mini_lm_runtime.dart';
 import '../features/memos/services/semantic_search_coordinator.dart';
 import '../features/memos/widgets/attachment_thumbnail.dart';
 import '../models/memo.dart';
+import '../features/web/widgets/web_save_notice.dart';
 import '../services/memo_storage.dart';
 import '../services/search_service.dart';
 import '../services/settings_service.dart';
@@ -52,6 +54,7 @@ class _SearchScreenState extends State<SearchScreen> {
   String? _semanticFallbackCode;
   _SearchMode _mode = _SearchMode.lexical;
   int _searchTicket = 0;
+  Future<void>? _webEditSave;
 
   late final SemanticSearchCoordinator _semanticCoordinator =
       widget.semanticCoordinator ?? _buildSemanticCoordinator();
@@ -59,7 +62,7 @@ class _SearchScreenState extends State<SearchScreen> {
   SemanticSearchCoordinator _buildSemanticCoordinator() {
     final policy = SemanticEnginePolicy.configured;
     MiniLmEmbeddingEngine? onDeviceEngine;
-    if (policy == SemanticEnginePolicy.ondevicePreferred) {
+    if (!kIsWeb && policy == SemanticEnginePolicy.ondevicePreferred) {
       final runtime = MethodChannelMiniLmRuntime();
       final installer = MiniLmModelInstaller(
         freeSpaceProvider: runtime.availableBytes,
@@ -78,11 +81,22 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     _loadMemos();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    final query = _controller.text;
+    setState(() {
+      _all = MemoStorage.webVisibleMemos();
+      _results = SearchService.search(_all, query);
+    });
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
     _debounce?.cancel();
     _controller.dispose();
     _focus.dispose();
@@ -193,20 +207,32 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce?.cancel();
     _searchTicket++;
     setState(() => _semanticBusy = false);
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MemoEditScreen(
-          memo: memo,
-          // 편집 화면은 영속하지 않고 콜백에 위임(메모 리스트 화면과 동일 패턴).
-          onSave: (updated) {
-            final i = _all.indexWhere((m) => m.id == updated.id);
-            if (i != -1) _all[i] = updated;
-            MemoStorage.saveMemos(_all);
-          },
+    final editToken = MemoStorage.beginWebEdit(memo);
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MemoEditScreen(
+            memo: memo,
+            // 편집 화면은 영속하지 않고 콜백에 위임(메모 리스트 화면과 동일 패턴).
+            onSave: (updated) {
+              if (kIsWeb) {
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                _webEditSave = MemoStorage.saveWebChanges(changed: [updated]);
+                if (mounted) setState(() => _all = MemoStorage.webVisibleMemos());
+                return;
+              }
+              final i = _all.indexWhere((m) => m.id == updated.id);
+              if (i != -1) _all[i] = updated;
+              MemoStorage.saveMemos(_all);
+            },
+          ),
         ),
-      ),
-    );
+      );
+      await _webEditSave;
+    } finally {
+      MemoStorage.endWebEdit(editToken);
+    }
     if (!mounted) return;
     await _runSearch(_controller.text);
   }
@@ -219,7 +245,8 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       backgroundColor: palette.background,
       appBar: AppBar(
         backgroundColor: palette.background,
@@ -274,6 +301,7 @@ class _SearchScreenState extends State<SearchScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _buildBody(),
+      ),
     );
   }
 
@@ -465,7 +493,7 @@ class _SearchResultCard extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 10),
                   child: Icon(Icons.star, size: 18, color: palette.accent),
                 ),
-              if (memo.hasImages)
+              if (memo.hasImages && !kIsWeb)
                 Padding(
                   padding: const EdgeInsets.only(right: 10),
                   child: AttachmentThumbnail(

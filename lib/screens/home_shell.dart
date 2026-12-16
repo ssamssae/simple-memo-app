@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../features/memos/screens/done_memos_screen.dart';
+import '../features/web/widgets/web_save_notice.dart';
 import '../l10n/app_strings.dart';
 import '../utils/app_palette.dart';
 import '../widgets/ad_banner.dart';
@@ -74,7 +76,8 @@ class _HomeShellState extends State<HomeShell> {
       _ => 3,
     };
     final strings = AppStrings.of(context);
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       body: IndexedStack(
         index: _bodyIndex,
         children: [
@@ -94,7 +97,7 @@ class _HomeShellState extends State<HomeShell> {
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const AdBanner(),
+          if (!kIsWeb) const AdBanner(),
           BottomNavigationBar(
             currentIndex: barCurrent,
             onTap: _onBarTapped,
@@ -143,6 +146,7 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
         ],
+        ),
       ),
     );
   }

@@ -111,7 +111,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     _load();
     // 아이폰 iCloud 칸이 이 화면에 있다. 열릴 때 목록을 불러 온다.
     // Drive 목록은 로그인 창이 뜰 수 있어 여기서 부르지 않는다.
-    if (_isIOS) _loadICloudBackups();
+    if (_isIOS && !kIsWeb) _loadICloudBackups();
   }
 
   Future<void> _load() async {
@@ -872,7 +872,7 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                       ],
                     ),
                   ),
-                  if (_isIOS)
+                  if (_isIOS && !kIsWeb)
                     TossSurfaceCard(
                       padding: const EdgeInsets.all(16),
                       child: Column(
@@ -939,7 +939,8 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                         label: Text(strings.restoreFromFile),
                       ),
                     ),
-                  Padding(
+                  if (!kIsWeb)
+                    Padding(
                     padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
                     child: Text(
                       strings.moveDeviceHint,
@@ -950,7 +951,8 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                       ),
                     ),
                   ),
-                  TossSurfaceCard(
+                  if (!kIsWeb)
+                    TossSurfaceCard(
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,

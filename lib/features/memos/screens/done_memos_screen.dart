@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../l10n/app_strings.dart';
 import '../../../models/memo.dart';
+import '../../../features/web/widgets/web_save_notice.dart';
 import '../../../screens/memo_edit_screen.dart';
 import '../../../services/memo_storage.dart';
 import '../../../services/settings_service.dart';
@@ -59,11 +61,18 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     reload();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    setState(() => _setAll(MemoStorage.webVisibleMemos()));
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
     for (final timer in _undoTimers.values) {
       timer.cancel();
     }
@@ -93,6 +102,44 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   /// 저장값을 다시 읽어 [change] 를 적용하고 저장한다. 다른 탭의 저장을 덮지 않는다.
   /// 저장값을 읽지 못하면 아무것도 쓰지 않는다.
   Future<bool> _mutate(List<Memo> Function(List<Memo>) change) async {
+    if (kIsWeb) {
+      final before = MemoStorage.webVisibleMemos();
+      final next = change(before);
+      final beforeById = {for (final memo in before) memo.id: memo};
+      final changed = <Memo>[];
+      var flagsOnly = true;
+      for (final memo in next) {
+        final old = beforeById[memo.id];
+        if (old == null) {
+          changed.add(memo);
+          flagsOnly = false;
+          continue;
+        }
+        final textChanged =
+            old.content != memo.content ||
+            !listEquals(old.imageFiles, memo.imageFiles);
+        final flagsChanged =
+            old.isFavorite != memo.isFavorite ||
+            old.deletedAt != memo.deletedAt ||
+            old.doneAt != memo.doneAt ||
+            old.favoriteAnchorId != memo.favoriteAnchorId;
+        if (!textChanged && !flagsChanged) continue;
+        changed.add(memo);
+        if (textChanged) flagsOnly = false;
+      }
+      if (changed.isEmpty) {
+        if (mounted) setState(() => _setAll(MemoStorage.webVisibleMemos()));
+        return true;
+      }
+      final saved = await MemoStorage.saveWebChanges(
+        changed: changed,
+        flagsOnly: flagsOnly,
+      );
+      if (mounted) setState(() => _setAll(MemoStorage.webVisibleMemos()));
+      if (!saved) return false;
+      widget.onChanged?.call();
+      return true;
+    }
     final List<Memo> base;
     try {
       base = await MemoStorage.loadMemos(throwOnError: true);
@@ -217,24 +264,41 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   }
 
   Future<void> _open(Memo memo) async {
+    final editToken = MemoStorage.beginWebEdit(memo);
     Future<void>? saving;
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MemoEditScreen(
-          memo: memo,
-          // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
-          // 자동 저장(T-261202-105)으로 여러 번 올 수 있다 — 앞 저장이 끝난 뒤 차례로 쓴다.
-          onSave: (updated) => saving = (saving ?? Future<void>.value()).then(
-            (_) => _mutate(
-              (all) => [for (final m in all) m.id == updated.id ? updated : m],
-            ),
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MemoEditScreen(
+            memo: memo,
+            // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
+            // 웹은 그 자리에서 적는다. 폰은 앞 저장이 끝난 뒤 차례로 쓴다.
+            onSave: (updated) {
+              if (kIsWeb) {
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                saving = MemoStorage.saveWebChanges(changed: [updated]);
+                if (mounted) {
+                  setState(() => _setAll(MemoStorage.webVisibleMemos()));
+                }
+                return;
+              }
+              saving = (saving ?? Future<void>.value()).then(
+                (_) => _mutate((all) {
+                  return [
+                    for (final m in all) m.id == updated.id ? updated : m,
+                  ];
+                }),
+              );
+            },
           ),
         ),
-      ),
-    );
-    // 저장이 끝난 뒤 다시 읽는다 — 먼저 읽으면 고치기 전 내용이 남는다.
-    await saving;
+      );
+      // 저장이 끝난 뒤 다시 읽는다 — 먼저 읽으면 고치기 전 내용이 남는다.
+      await saving;
+    } finally {
+      MemoStorage.endWebEdit(editToken);
+    }
     if (mounted) await reload();
   }
 
@@ -250,7 +314,8 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
     final selected = _selectedClearable();
     final allSelected =
         clearable.isNotEmpty && selected.length == clearable.length;
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       resizeToAvoidBottomInset: false,
       // 메모 탭과 같은 높이에 큰 제목이 오도록 같은 AppBar 를 둔다.
       // 「편집」·「전체선택」 자리·모양도 메모 목록 편집 모드와 같다.
@@ -367,6 +432,7 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
                   ),
               ],
             ),
+      ),
     );
   }
 }
@@ -546,7 +612,7 @@ class _DoneRow extends StatelessWidget {
                           onTap: onToggle,
                           semanticLabel: memo.firstLine,
                         ),
-                      if (memo.hasImages)
+                      if (memo.hasImages && !kIsWeb)
                         Padding(
                           padding: const EdgeInsets.only(right: 10),
                           child: AttachmentThumbnail(

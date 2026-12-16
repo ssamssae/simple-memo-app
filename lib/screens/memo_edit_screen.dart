@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/memo.dart';
+import '../services/memo_storage.dart';
 import '../services/settings_service.dart';
 import '../utils/app_palette.dart';
 import '../widgets/toss_surface_card.dart';
@@ -20,6 +21,7 @@ import '../features/memos/services/checklist_text.dart';
 import '../features/memos/widgets/attachment_strip.dart';
 import '../features/memos/widgets/attachment_viewer.dart';
 import '../features/memos/widgets/checklist_marker_targets.dart';
+import '../features/web/widgets/web_save_notice.dart';
 
 class MemoEditScreen extends StatefulWidget {
   final Memo? memo;
@@ -34,6 +36,10 @@ class MemoEditScreen extends StatefulWidget {
 
   /// 글을 쓰다 이만큼 쉬면 자동 저장한다.
   static const Duration autoSaveDelay = Duration(milliseconds: 1500);
+
+  /// VM 위젯 시험이 웹과 같이 충돌 사본 알림을 받게 한다. 폰 빌드는 끄고 둔다.
+  @visibleForTesting
+  static bool debugListenForWebRewrite = false;
 
   const MemoEditScreen({
     super.key,
@@ -103,9 +109,16 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   // 그만큼 덜어 좌우 글자 여백을 16 으로 맞춘다(T-261116-034, 대종님 「좌우 여백이 달라」).
   static const double _caretMargin = 3;
 
+  bool _listenWebRewrite = false;
+
+  /// 충돌 사본으로 옮긴 뒤다. 취소·빈 글 이탈이 원본 메모를 다시 저장하면 안 된다.
+  bool _conflictCopyKept = false;
+
   @override
   void initState() {
     super.initState();
+    _listenWebRewrite =
+        kIsWeb || MemoEditScreen.debugListenForWebRewrite;
     _isEditing = widget.memo != null;
     _imageFiles = List.of(widget.memo?.imageFiles ?? const <String>[]);
     _contentController = TextEditingController(
@@ -114,12 +127,18 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     _contentController.addListener(_clampSelectionTrailingNewline);
     _contentController.addListener(_scheduleAutoSave);
     WidgetsBinding.instance.addObserver(this);
+    if (_listenWebRewrite) {
+      MemoStorage.webRewrite.addListener(_applyWebRewrite);
+    }
     // 「흔들어서 되돌리기」는 없앴다 (T-261203-143): 위 막대의 되돌리기·다시실행과 같은 일이고,
     // 안드로이드에서도 아이폰 모양 창이 떴고, 폰을 들고 걷다가 잘못 뜰 수 있었다.
   }
 
   @override
   void dispose() {
+    if (_listenWebRewrite) {
+      MemoStorage.webRewrite.removeListener(_applyWebRewrite);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _autoSaveTimer?.cancel();
     _contentController.removeListener(_scheduleAutoSave);
@@ -216,6 +235,59 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   // 꽂혀, 지워도 오른쪽 잔여가 남아 재진입마다 부활하는 것처럼 보인다
   // (T-260718-021 실기기 영상 판독). 저장 시 라인별로 걷어낸다 — 문장 중간
   // 공백과 라인 앞 들여쓰기는 보존 (_clampSelectionTrailingNewline 철학과 동일).
+  void _applyWebRewrite() {
+    final rewrite = MemoStorage.webRewrite.value;
+    if (rewrite == null || !mounted) return;
+    final currentId = _autoSaved?.id ?? widget.memo?.id;
+    if (currentId == null || currentId != rewrite.fromId) return;
+    if (rewrite.memo.id == currentId) return;
+
+    final marker = AppStrings.of(context).webConflictMarker;
+    final prefix = '$marker\n';
+    final value = _contentController.value;
+    final alreadyMarked =
+        value.text == marker || value.text.startsWith(prefix);
+    final nextText = alreadyMarked ? value.text : '$prefix${value.text}';
+    final selection = _shiftCaret(
+      value.selection,
+      nextText.length - value.text.length,
+      nextText.length,
+    );
+
+    _conflictCopyKept = true;
+    // 서버에 저장된 사본만 기준으로 둔다. 입력칸 글을 여기 넣으면
+    // 아직 서버에 없는 글자도 「이미 저장됨」이 된다.
+    _autoSaved = rewrite.memo;
+    final fieldSame = nextText == value.text && selection == value.selection;
+    if (!fieldSame) {
+      _contentController.value = TextEditingValue(
+        text: nextText,
+        selection: selection,
+        composing: TextRange.empty,
+      );
+    }
+    if (_normalizeContent(_contentController.text) != rewrite.memo.content ||
+        !listEquals(_imageFiles, rewrite.memo.imageFiles) ||
+        fieldSame) {
+      _scheduleAutoSave();
+    }
+  }
+
+  TextSelection _shiftCaret(TextSelection selection, int delta, int length) {
+    if (!selection.isValid) return TextSelection.collapsed(offset: length);
+    int shift(int offset) {
+      final next = offset + delta;
+      if (next < 0) return 0;
+      if (next > length) return length;
+      return next;
+    }
+
+    final base = shift(selection.baseOffset);
+    final extent = shift(selection.extentOffset);
+    if (base == extent) return TextSelection.collapsed(offset: extent);
+    return TextSelection(baseOffset: base, extentOffset: extent);
+  }
+
   String _normalizeContent(String raw) {
     return ChecklistText.normalizeStoredContent(raw);
   }
@@ -311,12 +383,15 @@ class _MemoEditScreenState extends State<MemoEditScreen>
   }
 
   // 자동 저장해 둔 것을 없던 일로 한다: 기존 메모는 열 때 모습으로, 새 메모는 거둔다.
+  // 충돌 사본으로 옮긴 뒤에는 원본을 다시 저장하지 않는다. 목록이 서버를 다시 읽은
+  // 뒤라, 원본을 저장하면 다른 기기 글을 덮는다. 사본도 지우지 않는다.
   void _revertAutoSave() {
     _autoSaveTimer?.cancel();
     _autoSaveTimer = null;
     final saved = _autoSaved;
     if (saved == null) return;
     _autoSaved = null;
+    if (_conflictCopyKept) return;
     final original = widget.memo;
     if (original != null) {
       widget.onSave?.call(original);
@@ -357,6 +432,13 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     Navigator.pop(context);
   }
 
+  /// 웹 「저장」은 글이 그대로여도 아직 못 보낸 변경을 다시 보낸다.
+  void _flushWebSaveIfUnchanged() {
+    if (!kIsWeb || !_isUnchangedEdit) return;
+    final memo = _buildMemo() ?? _autoSaved ?? widget.memo;
+    if (memo != null) widget.onSave?.call(memo);
+  }
+
   void _saveMemo() {
     if (!_isUnchangedEdit && _buildMemo() == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -365,6 +447,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       return;
     }
     _popHandled = true;
+    _flushWebSaveIfUnchanged();
     _dispatchSave();
     Navigator.pop(context);
   }
@@ -877,7 +960,8 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       fontSize: 17,
       color: palette.textPrimary,
     );
-    return PopScope(
+    return WebSaveNotice(
+      child: PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) return;
@@ -999,7 +1083,9 @@ class _MemoEditScreenState extends State<MemoEditScreen>
         // 「체크리스트 버튼은 없애자」, T-261113-032). 옛 메모의 ☐ 줄 표시·누르기는 그대로.
         // 강조색을 꽉 채운 단추는 위 막대 「저장」 하나만 둔다 — 사진 추가는 한 단 뜬 면에
         // 강조색 아이콘 (T-261204-033, 점검 기준표 [8]).
-        floatingActionButton: FloatingActionButton.small(
+        floatingActionButton: kIsWeb
+            ? null
+            : FloatingActionButton.small(
           heroTag: null,
           backgroundColor: palette.elevatedSurface,
           foregroundColor: palette.accent,
@@ -1143,7 +1229,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
                                         editableTextState
                                             .contextMenuButtonItems,
                                       );
-                                  if (!Platform.isIOS) {
+                                  if (kIsWeb || !Platform.isIOS) {
                                     for (var i = 0; i < items.length; i++) {
                                       if (items[i].type ==
                                           ContextMenuButtonType.paste) {
@@ -1233,7 +1319,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
                               ],
                             ),
                             // 사진 0장이면 위젯 자체를 넣지 않는다 → 기존 레이아웃 무변경.
-                            if (_imageFiles.isNotEmpty)
+                            if (_imageFiles.isNotEmpty && !kIsWeb)
                               AttachmentStrip(
                                 fileNames: _imageFiles,
                                 horizontalPadding: _cardPadding,
@@ -1254,6 +1340,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
           ),
         ),
       ),
+    ),
     );
   }
 }

@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../features/memos/services/attachment_store.dart';
 import '../features/memos/services/todo_memo_migration.dart';
+import '../features/web/services/web_memo_store.dart';
 import '../models/memo.dart';
 import 'snapshot_store.dart';
 
@@ -22,6 +23,72 @@ class MemoStorage {
   /// 한 번 켜지면 앱을 다시 켤 때까지 그대로다(그동안 저장도 막힌다).
   static final ValueNotifier<bool> readFailed = ValueNotifier<bool>(false);
 
+  /// 웹에서만 쓴다. 폰 저장은 이 값을 바꾸지 않는다.
+  static bool webHasLoaded = false;
+  static bool webHoldLocal = false;
+  static final ValueNotifier<bool> webAuthExpired = ValueNotifier<bool>(false);
+  static final ValueNotifier<bool> webSaveFailed = ValueNotifier<bool>(false);
+  static final ValueNotifier<int> webConflictTick = ValueNotifier<int>(0);
+  static final ValueNotifier<int> webListEpoch = ValueNotifier<int>(0);
+  static final ValueNotifier<int> webNoticeSeq = ValueNotifier<int>(0);
+  static WebNoticeKind? webNoticeKind;
+  static final ValueNotifier<WebMemoRewrite?> webRewrite =
+      ValueNotifier<WebMemoRewrite?>(null);
+
+  static WebMemoStore? _webStore;
+
+  static WebMemoStore get _webMemos => _webStore ??= WebMemoStore(
+    hooks: WebMemoHooks(
+      readFailed: (value) => readFailed.value = value,
+      authExpired: (value) => webAuthExpired.value = value,
+      saveFailed: (value) => webSaveFailed.value = value,
+      holdLocal: (value) => webHoldLocal = value,
+      loaded: () => webHasLoaded = true,
+      conflict: () => webConflictTick.value++,
+      listChanged: () => webListEpoch.value++,
+      rewrite: (rewrite) => webRewrite.value = rewrite,
+      notice: (kind) {
+        webNoticeKind = kind;
+        webNoticeSeq.value++;
+      },
+    ),
+  );
+
+  /// 웹 화면이 그리는 목록. 서버 행과 아직 못 보낸 변경을 합친다. 폰에서는 빈 목록.
+  static List<Memo> webVisibleMemos() {
+    if (!kIsWeb) return const [];
+    return List<Memo>.of(_webMemos.visible);
+  }
+
+  /// 웹 편집을 열 때. 화면이 연 [memo] 의 기준 `updatedAt` 을 고정하고 그 표만 돌려준다.
+  /// 폰에서는 0 을 돌려주고 아무것도 하지 않는다.
+  static int beginWebEdit(Memo memo) {
+    if (!kIsWeb) return 0;
+    return _webMemos.beginEdit(memo);
+  }
+
+  /// 웹 목록 저장. 최신 목록에 [changed] 만 얹는다. 폰에서는 그 목록만 저장한다.
+  static Future<bool> saveWebChanges({
+    required List<Memo> changed,
+    List<String> removed = const [],
+    List<String>? order,
+    bool flagsOnly = false,
+  }) {
+    if (!kIsWeb) return saveMemos(changed);
+    return _webMemos.saveChanges(
+      changed: changed,
+      removed: removed,
+      order: order,
+      flagsOnly: flagsOnly,
+    );
+  }
+
+  /// 웹 편집을 닫고 마지막 저장이 끝난 뒤. 이 [token] 의 기준만 푼다. 폰에서는 아무것도 하지 않는다.
+  static void endWebEdit(int token) {
+    if (!kIsWeb || token == 0) return;
+    _webMemos.endEdit(token);
+  }
+
   // 읽기에 실패한 prefs 인스턴스. 앱에서는 프로세스당 하나뿐이라 「앱을 다시 켤 때까지」
   // 저장을 막는다. 시험은 setMockInitialValues 로 새 인스턴스를 받으므로 시험끼리 번지지 않는다.
   // 한 번 실패한 뒤 다시 읽기에 성공해도 풀지 않는다 — 실패 때 빈 목록을 받은 화면이
@@ -33,6 +100,7 @@ class MemoStorage {
       _failedWithoutPrefs || (prefs != null && identical(prefs, _failedIn));
 
   static Future<List<Memo>> loadMemos({bool throwOnError = false}) async {
+    if (kIsWeb) return _webMemos.loadMemos(throwOnError: throwOnError);
     // 옛 할 일 탭의 할 일을 처음 한 번 메모로 옮긴다 (T-261113-024). 모든 화면이
     // 이 길로 메모를 읽으므로 여기서 하면 어느 화면이 먼저 열려도 빠짐이 없다.
     try {
@@ -132,6 +200,7 @@ class MemoStorage {
   }
 
   static Future<bool> saveMemos(List<Memo> memos) async {
+    if (kIsWeb) return _webMemos.saveMemos(memos);
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_isBlocked(prefs)) {
@@ -149,11 +218,31 @@ class MemoStorage {
 
   /// 즉시 영구삭제 (휴지통 항목 개별). 활성 메모(deletedAt == null)는 무변경.
   /// 제거된 메모 수 반환.
-  static Future<int> deleteForever(Set<String> ids) =>
-      _removeWhere((m) => ids.contains(m.id) && m.deletedAt != null);
+  static Future<int> deleteForever(Set<String> ids) {
+    if (kIsWeb) {
+      return _webPurge((m) => ids.contains(m.id) && m.deletedAt != null);
+    }
+    return _removeWhere((m) => ids.contains(m.id) && m.deletedAt != null);
+  }
 
   /// 휴지통 비우기. 활성 메모(deletedAt == null)는 무변경. 제거된 메모 수 반환.
-  static Future<int> emptyTrash() => _removeWhere((m) => m.deletedAt != null);
+  static Future<int> emptyTrash() {
+    if (kIsWeb) return _webPurge((m) => m.deletedAt != null);
+    return _removeWhere((m) => m.deletedAt != null);
+  }
+
+  /// 웹 영구삭제. 빠진 id 만 저장 문의 removed 로 보내고, 읽기를 먼저 하지 않는다.
+  static Future<int> _webPurge(bool Function(Memo) shouldRemove) async {
+    final removed = [
+      for (final memo in _webMemos.visible)
+        if (shouldRemove(memo)) memo.id,
+    ];
+    if (removed.isEmpty) return 0;
+    if (!await _webMemos.saveChanges(changed: const [], removed: removed)) {
+      return 0;
+    }
+    return removed.length;
+  }
 
   /// 영구삭제 단일 펀넬 — 메모 제거 + 그 메모들의 첨부 파일 삭제 (T-260829-022).
   /// 파일 삭제는 메모 저장이 성공한 뒤에만 — [saveMemos] 가 실패하면(디스크 오류 등)

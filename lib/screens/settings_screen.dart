@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -68,7 +69,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final AppReviewService _appReviewService = AppReviewService();
+  AppReviewService? _reviewService;
   bool _isOpeningReviewListing = false;
   MiniLmModelManager? _miniLmModelManager;
   bool _ownsMiniLmModelManager = false;
@@ -80,6 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) return;
     // 광고 제거 구매·복원 결과는 이 화면이 떠 있는 동안만 듣는다 (T-261206-017).
     _removeAdsResults = _removeAdsPurchase.results.listen(_showRemoveAdsResult);
     // 켤 때 상품을 못 받았으면 여기서 다시 준비하고, 받으면 가격을 보인다 (T-261206-035).
@@ -115,7 +117,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openReviewListing() async {
-    if (_isOpeningReviewListing) return;
+    if (kIsWeb || _isOpeningReviewListing) return;
 
     setState(() {
       _isOpeningReviewListing = true;
@@ -123,7 +125,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final result =
         await (widget.openReviewListing ??
-            _appReviewService.openReviewListing)();
+            (_reviewService ??= AppReviewService()).openReviewListing)();
 
     if (!mounted) return;
     setState(() {
@@ -474,7 +476,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
             ),
-            TossSurfaceCard(
+            if (!kIsWeb)
+              TossSurfaceCard(
               child: ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                 leading: Icon(Icons.star_rate_outlined, color: primaryColor),
@@ -523,7 +526,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-            ValueListenableBuilder<bool>(
+            if (!kIsWeb)
+              ValueListenableBuilder<bool>(
               valueListenable: AdsService.instance.removeAds,
               builder: (context, removed, _) {
                 if (removed) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -47,15 +48,18 @@ Future<void> main() async {
       // ★파는 상품은 광고제거(remove_ads) 단품 하나뿐이다 — 구독(premium_monthly)
       //   초기화는 T-260805-076 으로 제거했다. PremiumService 는 남는데, 그건
       //   광고제거 구매자의 서버 엔티틀먼트를 읽는 쪽이라서다(파는 쪽 아님).
-      AdsService.instance.init();
-      PremiumService.instance.init();
-      RemoveAdsPurchase.instance.init();
+      // 웹은 광고·결제·사진 파일·온디바이스 모델을 부르지 않는다 (T-261215-176).
+      if (!kIsWeb) {
+        AdsService.instance.init();
+        PremiumService.instance.init();
+        RemoveAdsPurchase.instance.init();
+      }
       await SettingsService.instance.init();
       // 첨부 사진 디렉토리 (T-260829-022). 실패해도 던지지 않는다 — 사진 기능만 비활성.
-      await AttachmentStore.init();
+      if (!kIsWeb) await AttachmentStore.init();
       runApp(const MemoApp());
       // 뜻으로 찾기 오프보딩(T-261103-001): 받아 둔 모델 124MB 를 돌려준다. 시작을 막지 않는다.
-      unawaited(offboardSemanticSearchModel());
+      if (!kIsWeb) unawaited(offboardSemanticSearchModel());
     },
     (Object error, StackTrace stack) {
       // Zone 에러 핸들링 (runZonedGuarded 내 미처리 비동기 에러)

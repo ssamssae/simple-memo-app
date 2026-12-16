@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../features/memos/widgets/attachment_thumbnail.dart';
+import '../features/web/widgets/web_save_notice.dart';
 import '../l10n/app_strings.dart';
 import '../models/memo.dart';
 import '../services/memo_storage.dart';
@@ -25,7 +27,26 @@ class _TrashScreenState extends State<TrashScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     _loadTrash();
+  }
+
+  @override
+  void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
+    super.dispose();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    final trash = MemoStorage.webVisibleMemos()
+        .where((m) => m.deletedAt != null)
+        .toList()
+      ..sort((a, b) => b.deletedAt!.compareTo(a.deletedAt!));
+    setState(() {
+      _trash = trash;
+      _isLoading = false;
+    });
   }
 
   Future<void> _loadTrash() async {
@@ -42,6 +63,18 @@ class _TrashScreenState extends State<TrashScreen> {
 
   // 복구: deletedAt 만 지운다 → 다음 일반 리스트 로드 시 그룹 위치로 복귀.
   Future<void> _restore(Memo memo) async {
+    if (kIsWeb) {
+      final saved = await MemoStorage.saveWebChanges(
+        changed: [memo.copyWith(deletedAt: null)],
+        flagsOnly: true,
+      );
+      await _loadTrash();
+      if (!mounted || !saved) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).memoRestored)),
+      );
+      return;
+    }
     final all = await MemoStorage.loadMemos();
     final i = all.indexWhere((m) => m.id == memo.id);
     if (i != -1) {
@@ -134,7 +167,8 @@ class _TrashScreenState extends State<TrashScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       backgroundColor: palette.background,
       bottomNavigationBar: const SafeArea(child: VersionFooter()),
       appBar: AppBar(
@@ -199,7 +233,7 @@ class _TrashScreenState extends State<TrashScreen> {
                   final memo = _trash[index];
                   return TossSurfaceCard(
                     child: ListTile(
-                      leading: memo.hasImages
+                      leading: memo.hasImages && !kIsWeb
                           ? AttachmentThumbnail(fileName: memo.imageFiles.first)
                           : null,
                       contentPadding: const EdgeInsets.symmetric(
@@ -231,6 +265,7 @@ class _TrashScreenState extends State<TrashScreen> {
                   );
                 },
               ),
+        ),
       ),
     );
   }
