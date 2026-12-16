@@ -12,7 +12,7 @@ import '../features/memos/services/mini_lm_runtime.dart';
 import '../features/memos/services/semantic_search_coordinator.dart';
 import '../features/memos/widgets/attachment_thumbnail.dart';
 import '../models/memo.dart';
-import '../features/web/services/web_memo_store.dart';
+import '../features/web/widgets/web_save_notice.dart';
 import '../services/memo_storage.dart';
 import '../services/search_service.dart';
 import '../services/settings_service.dart';
@@ -81,11 +81,22 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     _loadMemos();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    final query = _controller.text;
+    setState(() {
+      _all = MemoStorage.webVisibleMemos();
+      _results = SearchService.search(_all, query);
+    });
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
     _debounce?.cancel();
     _controller.dispose();
     _focus.dispose();
@@ -207,8 +218,16 @@ class _SearchScreenState extends State<SearchScreen> {
             onSave: (updated) {
               if (kIsWeb) {
                 _webEditSave = (_webEditSave ?? Future<void>.value()).then(
-                  (_) => _saveWebMemo(updated),
-                  onError: (Object _, StackTrace _) => _saveWebMemo(updated),
+                  (_) async {
+                    await MemoStorage.saveWebChanges(changed: [updated]);
+                    if (!mounted) return;
+                    setState(() => _all = MemoStorage.webVisibleMemos());
+                  },
+                  onError: (Object _, StackTrace _) async {
+                    await MemoStorage.saveWebChanges(changed: [updated]);
+                    if (!mounted) return;
+                    setState(() => _all = MemoStorage.webVisibleMemos());
+                  },
                 );
                 return;
               }
@@ -227,17 +246,6 @@ class _SearchScreenState extends State<SearchScreen> {
     await _runSearch(_controller.text);
   }
 
-  /// 웹에서만. 최신 목록을 읽고 이 메모 하나만 바꿔 저장한다.
-  Future<void> _saveWebMemo(Memo updated) async {
-    final latest = await MemoStorage.loadMemos();
-    final next = replaceMemoInList(latest, updated);
-    final saved = await MemoStorage.saveMemos(next);
-    if (!mounted || !saved) return;
-    final shown = await MemoStorage.loadMemos();
-    if (!mounted) return;
-    setState(() => _all = shown);
-  }
-
   static final _fieldBorder = OutlineInputBorder(
     borderRadius: BorderRadius.circular(12),
     borderSide: BorderSide.none,
@@ -246,7 +254,8 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       backgroundColor: palette.background,
       appBar: AppBar(
         backgroundColor: palette.background,
@@ -301,6 +310,7 @@ class _SearchScreenState extends State<SearchScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _buildBody(),
+      ),
     );
   }
 

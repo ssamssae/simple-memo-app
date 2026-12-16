@@ -30,6 +30,8 @@ class MemoStorage {
   static final ValueNotifier<bool> webSaveFailed = ValueNotifier<bool>(false);
   static final ValueNotifier<int> webConflictTick = ValueNotifier<int>(0);
   static final ValueNotifier<int> webListEpoch = ValueNotifier<int>(0);
+  static final ValueNotifier<int> webNoticeSeq = ValueNotifier<int>(0);
+  static WebNoticeKind? webNoticeKind;
   static final ValueNotifier<WebMemoRewrite?> webRewrite =
       ValueNotifier<WebMemoRewrite?>(null);
 
@@ -45,8 +47,18 @@ class MemoStorage {
       conflict: () => webConflictTick.value++,
       listChanged: () => webListEpoch.value++,
       rewrite: (rewrite) => webRewrite.value = rewrite,
+      notice: (kind) {
+        webNoticeKind = kind;
+        webNoticeSeq.value++;
+      },
     ),
   );
+
+  /// 웹 화면이 그리는 목록. 서버 행과 아직 못 보낸 변경을 합친다. 폰에서는 빈 목록.
+  static List<Memo> webVisibleMemos() {
+    if (!kIsWeb) return const [];
+    return List<Memo>.of(_webMemos.visible);
+  }
 
   /// 웹 편집을 열 때. 화면이 연 [memo] 의 기준 `updatedAt` 을 고정하고 그 표만 돌려준다.
   /// 폰에서는 0 을 돌려주고 아무것도 하지 않는다.
@@ -54,15 +66,6 @@ class MemoStorage {
     if (!kIsWeb) return 0;
     return _webMemos.beginEdit(memo);
   }
-
-  /// 웹 화면이 메모를 고쳤다. 이미 보낸 읽기는 그 응답으로 목록을 갈지 않는다. 폰에서는 아무것도 하지 않는다.
-  static void noteWebWrite() {
-    if (!kIsWeb) return;
-    _webMemos.noteWrite();
-  }
-
-  /// 웹 읽기를 시작한 시점과 비교하는 세대. 폰에서는 항상 0.
-  static int get webWriteGeneration => kIsWeb ? _webMemos.writeGeneration : 0;
 
   /// 웹 목록 저장. 최신 목록에 [changed] 만 얹는다. 폰에서는 그 목록만 저장한다.
   static Future<bool> saveWebChanges({
@@ -215,11 +218,31 @@ class MemoStorage {
 
   /// 즉시 영구삭제 (휴지통 항목 개별). 활성 메모(deletedAt == null)는 무변경.
   /// 제거된 메모 수 반환.
-  static Future<int> deleteForever(Set<String> ids) =>
-      _removeWhere((m) => ids.contains(m.id) && m.deletedAt != null);
+  static Future<int> deleteForever(Set<String> ids) {
+    if (kIsWeb) {
+      return _webPurge((m) => ids.contains(m.id) && m.deletedAt != null);
+    }
+    return _removeWhere((m) => ids.contains(m.id) && m.deletedAt != null);
+  }
 
   /// 휴지통 비우기. 활성 메모(deletedAt == null)는 무변경. 제거된 메모 수 반환.
-  static Future<int> emptyTrash() => _removeWhere((m) => m.deletedAt != null);
+  static Future<int> emptyTrash() {
+    if (kIsWeb) return _webPurge((m) => m.deletedAt != null);
+    return _removeWhere((m) => m.deletedAt != null);
+  }
+
+  /// 웹 영구삭제. 지금 보이는 목록에서 빼고, 읽기를 먼저 하지 않는다.
+  static Future<int> _webPurge(bool Function(Memo) shouldRemove) async {
+    final all = _webMemos.visible;
+    final removed = all.where(shouldRemove).toList();
+    if (removed.isEmpty) return 0;
+    final survivors = [
+      for (final memo in all)
+        if (!shouldRemove(memo)) memo,
+    ];
+    if (!await _webMemos.saveMemos(survivors)) return 0;
+    return removed.length;
+  }
 
   /// 영구삭제 단일 펀넬 — 메모 제거 + 그 메모들의 첨부 파일 삭제 (T-260829-022).
   /// 파일 삭제는 메모 저장이 성공한 뒤에만 — [saveMemos] 가 실패하면(디스크 오류 등)

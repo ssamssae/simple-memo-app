@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../../l10n/app_strings.dart';
 import '../../../models/memo.dart';
+import '../../../features/web/widgets/web_save_notice.dart';
 import '../../../screens/memo_edit_screen.dart';
 import '../../../services/memo_storage.dart';
 import '../../../services/settings_service.dart';
@@ -60,11 +61,18 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     reload();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    setState(() => _setAll(MemoStorage.webVisibleMemos()));
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
     for (final timer in _undoTimers.values) {
       timer.cancel();
     }
@@ -94,6 +102,14 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   /// 저장값을 다시 읽어 [change] 를 적용하고 저장한다. 다른 탭의 저장을 덮지 않는다.
   /// 저장값을 읽지 못하면 아무것도 쓰지 않는다.
   Future<bool> _mutate(List<Memo> Function(List<Memo>) change) async {
+    if (kIsWeb) {
+      final next = change(MemoStorage.webVisibleMemos());
+      final saved = await MemoStorage.saveMemos(next);
+      if (mounted) setState(() => _setAll(MemoStorage.webVisibleMemos()));
+      if (!saved) return false;
+      widget.onChanged?.call();
+      return true;
+    }
     final List<Memo> base;
     try {
       base = await MemoStorage.loadMemos(throwOnError: true);
@@ -273,7 +289,8 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
     final selected = _selectedClearable();
     final allSelected =
         clearable.isNotEmpty && selected.length == clearable.length;
-    return Scaffold(
+    return WebSaveNotice(
+      child: Scaffold(
       resizeToAvoidBottomInset: false,
       // 메모 탭과 같은 높이에 큰 제목이 오도록 같은 AppBar 를 둔다.
       // 「편집」·「전체선택」 자리·모양도 메모 목록 편집 모드와 같다.
@@ -390,6 +407,7 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
                   ),
               ],
             ),
+      ),
     );
   }
 }

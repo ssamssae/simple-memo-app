@@ -14,6 +14,7 @@ import '../features/memos/widgets/memo_done_checkbox.dart';
 import '../l10n/app_strings.dart';
 import '../models/memo.dart';
 import '../services/app_review_service.dart';
+import '../features/web/widgets/web_save_notice.dart';
 import '../services/memo_storage.dart';
 import '../services/snapshot_store.dart';
 import '../services/settings_service.dart';
@@ -71,11 +72,6 @@ class MemoListScreenState extends State<MemoListScreen>
   // 그 뒤 접히며(_leavingIds) 다 접히면 doneAt 을 저장한다. 1초 안에 다시 누르면 취소.
   final Map<String, Timer> _doneTimers = {};
   final Set<String> _leavingIds = {};
-
-  // 웹에서 읽기를 보낸 뒤 이 화면이 메모를 고치면, 그 읽기 답으로 _memos 를 갈지 않는다.
-  int _webSaves = 0;
-  bool _reconcileWanted = false;
-  bool _reconciling = false;
 
   // 이동(드래그) 중 휠 스크롤 지원용 활성 드래그 포인터 추적.
   // 드래그를 시작한 마우스 포인터의 id·최근 위치를 기억해 뒀다가,
@@ -158,14 +154,14 @@ class MemoListScreenState extends State<MemoListScreen>
         _selectedIds.clear();
         _isEditMode = false;
       });
-      MemoStorage.noteWebWrite();
-      await _saveMemos(
+      final saved = await _saveMemos(
         changed: [
           for (final memo in _memos)
             if (deletedIds.contains(memo.id)) memo,
         ],
+        flagsOnly: true,
       );
-      if (!mounted) return;
+      if (!mounted || !saved) return;
       _showDeleteUndoSnackBar(deletedIds);
     }
   }
@@ -174,11 +170,21 @@ class MemoListScreenState extends State<MemoListScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (kIsWeb) MemoStorage.webListEpoch.addListener(_onWebList);
     _loadMemos();
+  }
+
+  void _onWebList() {
+    if (!mounted) return;
+    setState(() {
+      _memos = MemoStorage.webVisibleMemos();
+      _ensureGroupOrder();
+    });
   }
 
   @override
   void dispose() {
+    if (kIsWeb) MemoStorage.webListEpoch.removeListener(_onWebList);
     WidgetsBinding.instance.removeObserver(this);
     for (final timer in _doneTimers.values) {
       timer.cancel();
@@ -258,43 +264,7 @@ class MemoListScreenState extends State<MemoListScreen>
     _memos = [...favs, ...normals];
   }
 
-  bool _webReadStale(int seen) =>
-      kIsWeb && seen != MemoStorage.webWriteGeneration;
-
-  void _armReconcile() {
-    if (!kIsWeb) return;
-    _reconcileWanted = true;
-    if (_webSaves > 0 || _reconciling) return;
-    unawaited(_reconcileWeb());
-  }
-
-  /// 저장이 끝난 뒤 한 번 더 읽어 맞춘다. 그 사이에 다시 고쳤으면 그 답은 쓰지 않는다.
-  Future<void> _reconcileWeb() async {
-    if (_reconciling || _webSaves > 0) return;
-    _reconciling = true;
-    _reconcileWanted = false;
-    var again = false;
-    try {
-      final seen = MemoStorage.webWriteGeneration;
-      final fresh = await MemoStorage.loadMemos();
-      if (!mounted) return;
-      if (_webReadStale(seen) || _webSaves > 0) {
-        again = true;
-        return;
-      }
-      setState(() {
-        _memos = fresh;
-        _ensureGroupOrder();
-        _isLoading = false;
-      });
-    } finally {
-      _reconciling = false;
-      if (again && mounted) _armReconcile();
-    }
-  }
-
   Future<void> _loadMemos() async {
-    final seen = MemoStorage.webWriteGeneration;
     try {
       final memos = await MemoStorage.loadMemos();
       // 고아 정리는 프로세스당 1회만 시도한다 — 플래그는 이 첫 패스에서 항상 세팅해
@@ -316,7 +286,6 @@ class MemoListScreenState extends State<MemoListScreen>
         }
       }
       if (!mounted) return;
-      if (_webReadStale(seen)) _armReconcile();
       // 저장 부품이 아직 못 보낸 변경을 이미 얹어서 돌려준다. 웹은 그 목록을 화면에 올린다.
       setState(() {
         _memos = memos;
@@ -343,38 +312,14 @@ class MemoListScreenState extends State<MemoListScreen>
     });
   }
 
-  /// 폰은 목록 전체를 저장한다. 웹은 [changed]·[removed] 만 최신 목록 위에 얹는다.
+  /// 폰은 목록 전체를 저장한다. 웹은 [changed]·[removed] 만 저장 문으로 넘긴다.
   /// [order] 는 즐겨찾기·순서·새 메모처럼 줄 순서가 바뀐 때만 넘긴다.
-  Future<void> _saveMemos({
+  Future<bool> _saveMemos({
     List<Memo>? changed,
     List<String> removed = const [],
     List<String>? order,
     bool flagsOnly = false,
   }) async {
-    if (kIsWeb) _webSaves++;
-    try {
-      await _saveMemosBody(
-        changed: changed,
-        removed: removed,
-        order: order,
-        flagsOnly: flagsOnly,
-      );
-    } finally {
-      if (kIsWeb) {
-        _webSaves--;
-        if (_reconcileWanted && _webSaves == 0) _armReconcile();
-      }
-    }
-  }
-
-  Future<void> _saveMemosBody({
-    List<Memo>? changed,
-    List<String> removed = const [],
-    List<String>? order,
-    bool flagsOnly = false,
-  }) async {
-    final conflictsBefore = MemoStorage.webConflictTick.value;
-    final epochBefore = MemoStorage.webListEpoch.value;
     final bool saved;
     if (kIsWeb) {
       saved = await MemoStorage.saveWebChanges(
@@ -383,39 +328,20 @@ class MemoListScreenState extends State<MemoListScreen>
         order: order,
         flagsOnly: flagsOnly,
       );
-    } else {
-      saved = await MemoStorage.saveMemos(_memos);
-    }
-    if (!mounted) return;
-    if (kIsWeb && MemoStorage.webListEpoch.value != epochBefore) {
-      final seen = MemoStorage.webWriteGeneration;
-      final fresh = await MemoStorage.loadMemos();
-      if (!mounted) return;
-      if (_webReadStale(seen)) {
-        _armReconcile();
-      } else {
+      if (mounted) {
         setState(() {
-          _memos = fresh;
+          _memos = MemoStorage.webVisibleMemos();
           _ensureGroupOrder();
         });
       }
+    } else {
+      saved = await MemoStorage.saveMemos(_memos);
     }
-    if (kIsWeb && MemoStorage.webAuthExpired.value) {
-      _showWebSnack(AppStrings.of(context).webLoginExpiredBody);
-      return;
-    }
-    // 저장값을 읽지 못해 저장이 막혔다 — 저장된 줄 알지 않게 알린다 (T-261202-105).
-    if (!saved && MemoStorage.readFailed.value) {
+    if (!mounted) return saved;
+    if (!kIsWeb && !saved && MemoStorage.readFailed.value) {
       _showWebSnack(AppStrings.of(context).memoReadFailedSaveBlocked);
-      return;
     }
-    if (kIsWeb && !saved) {
-      _showWebSnack(AppStrings.of(context).webSaveFailed);
-      return;
-    }
-    if (kIsWeb && MemoStorage.webConflictTick.value != conflictsBefore) {
-      _showWebSnack(AppStrings.of(context).webConflictKept);
-    }
+    return saved;
   }
 
   void _showWebSnack(String message) {
@@ -429,32 +355,7 @@ class MemoListScreenState extends State<MemoListScreen>
   bool _readFailedNoticeShown = false;
 
   void _showLoadNotices() {
-    if (kIsWeb && MemoStorage.webAuthExpired.value) {
-      _showAuthNotice();
-      return;
-    }
-    if (MemoStorage.readFailed.value) _showReadFailedNotice();
-  }
-
-  bool _authNoticeShown = false;
-
-  void _showAuthNotice() {
-    if (_authNoticeShown || !mounted) return;
-    _authNoticeShown = true;
-    final strings = AppStrings.of(context);
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(strings.webLoginExpiredTitle),
-        content: Text(strings.webLoginExpiredBody),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(strings.memoReadFailedOk),
-          ),
-        ],
-      ),
-    );
+    if (!kIsWeb && MemoStorage.readFailed.value) _showReadFailedNotice();
   }
 
   void _showReadFailedNotice() {
@@ -500,7 +401,6 @@ class MemoListScreenState extends State<MemoListScreen>
         }
       }
     });
-    MemoStorage.noteWebWrite();
     await _saveMemos(
       changed: [
         for (final memo in _memos)
@@ -594,7 +494,6 @@ class MemoListScreenState extends State<MemoListScreen>
             onSave: (newMemo) {
               if (!mounted) return;
               if (kIsWeb) {
-                MemoStorage.noteWebWrite();
                 webEditToken ??= MemoStorage.beginWebEdit(newMemo);
               }
               final existing = _memos.indexWhere((m) => m.id == newMemo.id);
@@ -627,7 +526,6 @@ class MemoListScreenState extends State<MemoListScreen>
             // 자동 저장된 새 메모를 다 지우고 나가면 그 메모를 거둔다.
             onDiscardNew: (memoId) {
               if (!mounted) return;
-              if (kIsWeb) MemoStorage.noteWebWrite();
               setState(() => _memos.removeWhere((m) => m.id == memoId));
               if (memoId == insertedId) insertedId = null;
               if (kIsWeb) {
@@ -676,9 +574,15 @@ class MemoListScreenState extends State<MemoListScreen>
               final opened = byUpdated == -1
                   ? _memos.indexWhere((m) => m.id == memoId)
                   : -1;
-              // 둘 다 없으면 예전처럼 저장하지 않는다. 없는 자리를 목록 저장으로 덮지 않게.
-              if (byUpdated == -1 && opened == -1) return;
-              if (kIsWeb) MemoStorage.noteWebWrite();
+              if (byUpdated == -1 && opened == -1) {
+                if (!kIsWeb) return;
+                lastSave = (lastSave ?? Future<void>.value()).then(
+                  (_) => _saveMemos(changed: [updatedMemo]),
+                  onError: (Object _, StackTrace _) =>
+                      _saveMemos(changed: [updatedMemo]),
+                );
+                return;
+              }
               setState(() {
                 _memos[byUpdated != -1 ? byUpdated : opened] = updatedMemo;
               });
@@ -734,13 +638,12 @@ class MemoListScreenState extends State<MemoListScreen>
           _memos[i] = _memos[i].copyWith(deletedAt: DateTime.now());
         }
       });
-      MemoStorage.noteWebWrite();
       final i = _memos.indexWhere((memo) => memo.id == memoId);
-      await _saveMemos(
+      final saved = await _saveMemos(
         changed: i == -1 ? const [] : [_memos[i]],
         flagsOnly: true,
       );
-      if (!mounted) return;
+      if (!mounted || !saved) return;
       _showDeleteUndoSnackBar([memoId]);
     }
   }
@@ -750,7 +653,6 @@ class MemoListScreenState extends State<MemoListScreen>
   // 자리는 이제 메모에 저장된다 — 규칙은 FavoriteOrder.
   void _toggleFavorite(String memoId) {
     if (_memos.every((m) => m.id != memoId)) return;
-    MemoStorage.noteWebWrite();
     setState(() {
       _memos = FavoriteOrder.toggle(_memos, memoId);
     });
@@ -791,6 +693,21 @@ class MemoListScreenState extends State<MemoListScreen>
   // 줄이 다 접힌 뒤: 완료 시각을 저장한다. 다른 탭이 그사이 저장했을 수 있어
   // 저장값을 다시 읽고 이 메모 하나만 고친다. 배열 순서는 그대로 → 체크를 풀면 제자리.
   Future<void> _commitDone(String memoId) async {
+    if (kIsWeb) {
+      final base = MemoStorage.webVisibleMemos();
+      if (!mounted) return;
+      setState(() {
+        _leavingIds.remove(memoId);
+        _memos = MemoDoneOps.setDone(base, memoId, DateTime.now());
+        _ensureGroupOrder();
+      });
+      await _saveMemos(
+        changed: [for (final memo in _memos) if (memo.id == memoId) memo],
+        flagsOnly: true,
+      );
+      widget.onDoneChanged?.call();
+      return;
+    }
     List<Memo> base;
     try {
       base = await MemoStorage.loadMemos(throwOnError: true);
@@ -805,7 +722,6 @@ class MemoListScreenState extends State<MemoListScreen>
       _memos = MemoDoneOps.setDone(base, memoId, DateTime.now());
       _ensureGroupOrder();
     });
-    MemoStorage.noteWebWrite();
     await _saveMemos(
       changed: [for (final memo in _memos) if (memo.id == memoId) memo],
       flagsOnly: true,
@@ -853,7 +769,6 @@ class MemoListScreenState extends State<MemoListScreen>
                       : newOriginalIndices.last + 1));
       _memos.insert(insertAt, movedMemo);
     });
-    MemoStorage.noteWebWrite();
     _saveMemos(order: [for (final memo in _memos) memo.id]);
   }
 
@@ -893,7 +808,6 @@ class MemoListScreenState extends State<MemoListScreen>
                       : newOriginalIndices.last + 1));
       _memos.insert(insertAt, movedMemo);
     });
-    MemoStorage.noteWebWrite();
     _saveMemos(order: [for (final memo in _memos) memo.id]);
   }
 
@@ -908,7 +822,8 @@ class MemoListScreenState extends State<MemoListScreen>
     final strings = AppStrings.of(context);
     final palette = AppPalette.of(context);
 
-    return Listener(
+    return WebSaveNotice(
+      child: Listener(
       onPointerDown: (event) {
         _buttonTapped = false;
         _pointerDownPos = event.position;
@@ -1160,6 +1075,7 @@ class MemoListScreenState extends State<MemoListScreen>
                 ),
               ),
       ),
+        ),
     );
   }
 }

@@ -90,17 +90,18 @@ void main() {
     rows['a'] = row('a', '다른 기기 글', otherAt, 1);
     offline = false;
     await store.loadMemos();
+    expect(contentOf(rows, 'a'), '다른 기기 글');
+    expect(
+      puts.where((put) => put['id'] == 'a').single['baseUpdatedAt'],
+      openedAt,
+    );
     puts.clear();
     final other = opened
         .singleWhere((memo) => memo.id == 'b')
         .copyWith(content: '둘째 더', updatedAt: DateTime.utc(2026, 12, 15, 4));
     expect(await store.saveChanges(changed: [other]), isTrue);
-    expect(contentOf(rows, 'a'), '다른 기기 글');
     expect(contentOf(rows, 'b'), '둘째 더');
-    expect(
-      puts.where((put) => put['id'] == 'a').single['baseUpdatedAt'],
-      openedAt,
-    );
+    expect(puts.where((put) => put['id'] == 'a'), isEmpty);
   });
 
   test('P. 실패 뒤 다시 연 이어 쓰기는 로컬 시각이 아니라 처음 기준으로 저장한다', () async {

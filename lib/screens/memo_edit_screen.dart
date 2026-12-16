@@ -21,6 +21,7 @@ import '../features/memos/services/checklist_text.dart';
 import '../features/memos/widgets/attachment_strip.dart';
 import '../features/memos/widgets/attachment_viewer.dart';
 import '../features/memos/widgets/checklist_marker_targets.dart';
+import '../features/web/widgets/web_save_notice.dart';
 
 class MemoEditScreen extends StatefulWidget {
   final Memo? memo;
@@ -431,6 +432,13 @@ class _MemoEditScreenState extends State<MemoEditScreen>
     Navigator.pop(context);
   }
 
+  /// 웹 「저장」은 글이 그대로여도 아직 못 보낸 변경을 다시 보낸다.
+  void _flushWebSaveIfUnchanged() {
+    if (!kIsWeb || !_isUnchangedEdit) return;
+    final memo = _buildMemo() ?? _autoSaved ?? widget.memo;
+    if (memo != null) widget.onSave?.call(memo);
+  }
+
   void _saveMemo() {
     if (!_isUnchangedEdit && _buildMemo() == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -439,6 +447,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       return;
     }
     _popHandled = true;
+    _flushWebSaveIfUnchanged();
     _dispatchSave();
     Navigator.pop(context);
   }
@@ -951,7 +960,8 @@ class _MemoEditScreenState extends State<MemoEditScreen>
       fontSize: 17,
       color: palette.textPrimary,
     );
-    return PopScope(
+    return WebSaveNotice(
+      child: PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) return;
@@ -1330,6 +1340,7 @@ class _MemoEditScreenState extends State<MemoEditScreen>
           ),
         ),
       ),
+    ),
     );
   }
 }

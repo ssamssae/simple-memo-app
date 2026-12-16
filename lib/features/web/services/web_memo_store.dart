@@ -32,6 +32,9 @@ class WebMemoRewrite {
   final Memo memo;
 }
 
+/// 화면 안내 한 건. 실패할 때마다 번호가 늘어 같은 실패도 다시 알린다.
+enum WebNoticeKind { saveFailed, authExpired, readBlocked, conflict }
+
 /// 화면이 듣는 저장 상태. 저장 부품은 화면을 직접 부르지 않는다.
 class WebMemoHooks {
   const WebMemoHooks({
@@ -43,6 +46,7 @@ class WebMemoHooks {
     this.conflict,
     this.listChanged,
     this.rewrite,
+    this.notice,
   });
 
   final void Function(bool value)? readFailed;
@@ -53,6 +57,7 @@ class WebMemoHooks {
   final VoidCallback? conflict;
   final VoidCallback? listChanged;
   final void Function(WebMemoRewrite rewrite)? rewrite;
+  final void Function(WebNoticeKind kind)? notice;
 }
 
 /// 브라우저 메모 저장. 주소는 같은 출처의 `/api/…`.
@@ -82,10 +87,11 @@ class WebMemoStore {
   final Map<int, _Pin> _pins = {};
   int _nextPin = 0;
 
-  /// 아직 서버에 안 간 변경. 차례를 기다리는 것과 실패한 것을 같이 둔다.
-  /// 기준 `updatedAt` 은 이 변경을 처음 만들 때 값이고, 다시 읽기·편집 닫힘·사본 저장 실패로 바꾸지 않는다.
+  /// 아직 서버에 안 간 변경. 메모 id 마다 최대 1개. 오래된 것부터 보낸다.
+  /// 기준 `updatedAt` 과 기준 글은 이 변경을 처음 만들 때 값이고, 다시 읽기·편집 닫힘으로 바꾸지 않는다.
   final Map<String, _Pending> _pending = {};
   final Set<String> _pendingRemovals = {};
+  int _nextSeq = 0;
 
   /// 읽기를 시작한 뒤 이 값이 늘면, 그 읽기 응답으로 기억한 행을 바꾸지 않는다.
   int _writeEpoch = 0;
@@ -95,6 +101,9 @@ class WebMemoStore {
 
   /// 마지막으로 기억한 서버 목록. 실패한 로컬 변경은 섞지 않는다.
   List<Memo> get cachedMemos => _sortedMemos();
+
+  /// 화면이 그리는 목록. 서버 행 위에 아직 못 보낸 변경을 얹는다.
+  List<Memo> get visible => _view();
 
   /// 화면이 읽기를 시작한 시각. 그 뒤 [noteWrite] 가 있으면 그 응답으로 목록을 갈지 않는다.
   int get writeGeneration => _writeEpoch;
@@ -179,6 +188,7 @@ class WebMemoStore {
       final response = await _send('GET', '/api/memos');
       if (_isAuth(response.status)) {
         hooks.authExpired?.call(true);
+        _notice(WebNoticeKind.authExpired);
         throw const _AuthSignal();
       }
       if (response.status != 200) {
@@ -193,12 +203,11 @@ class WebMemoStore {
         ..addEntries(parsed.map((row) => MapEntry(row.id, row)));
       _forkOf.clear();
       // 편집 중 기준(_editBase)은 다시 읽기로 바꾸지 않는다.
-      final wasFirst = !_everLoaded;
       _everLoaded = true;
       hooks.loaded?.call();
       hooks.authExpired?.call(false);
       if (!_readLatched) hooks.readFailed?.call(false);
-      if (wasFirst && (_pending.isNotEmpty || _pendingRemovals.isNotEmpty)) {
+      if (_pending.isNotEmpty || _pendingRemovals.isNotEmpty) {
         await _save(_view());
       }
       return _view();
@@ -209,7 +218,10 @@ class WebMemoStore {
       return _everLoaded ? _view() : const [];
     } catch (e) {
       debugPrint('[WebMemoStore.load] failed');
-      if (!_everLoaded) _latchReadFailure();
+      if (!_everLoaded) {
+        _latchReadFailure();
+        _notice(WebNoticeKind.readBlocked);
+      }
       if (throwOnError) {
         if (e is FormatException) rethrow;
         throw const FormatException('Could not read existing memos');
@@ -269,34 +281,106 @@ class WebMemoStore {
       }
       final merged = _withFlags(basis, incoming);
       if (existing != null) {
-        if (_samePayload(existing.memo, merged)) return;
-        existing.memo = merged;
-        existing.revision++;
+        if (!_samePayload(existing.memo, merged)) {
+          existing.memo = merged;
+          existing.revision++;
+        }
+        _dropIfSettled(id);
         return;
       }
-      _pending[id] = _Pending(
-        memo: merged,
-        baseUpdatedAt: row!.updatedAt,
+      _pending[id] = _newPending(
+        merged,
+        row: row,
         text: false,
-        revision: 1,
+        baseUpdatedAt: row?.updatedAt,
       );
+      _dropIfSettled(id);
       return;
     }
     if (existing != null) {
       final merged = _withFlags(incoming, existing.memo);
-      if (_samePayload(existing.memo, merged)) return;
-      existing.memo = merged;
-      if (row == null || _textDiffers(incoming, row)) existing.text = true;
-      existing.revision++;
+      if (!_samePayload(existing.memo, merged)) {
+        existing.memo = merged;
+        if (row == null || _textDiffers(incoming, row)) existing.text = true;
+        existing.revision++;
+      }
+      _dropIfSettled(id);
       return;
     }
     final pin = _newestPin(id);
-    _pending[id] = _Pending(
-      memo: incoming,
-      baseUpdatedAt: pin != null ? pin.base : row?.updatedAt,
+    _pending[id] = _newPending(
+      incoming,
+      row: row,
       text: row == null || _textDiffers(incoming, row),
-      revision: 1,
+      baseUpdatedAt: pin != null ? pin.base : row?.updatedAt,
     );
+    _dropIfSettled(id);
+  }
+
+  _Pending _newPending(
+    Memo memo, {
+    required _Row? row,
+    required bool text,
+    String? baseUpdatedAt,
+  }) {
+    return _Pending(
+      memo: memo,
+      baseUpdatedAt: baseUpdatedAt,
+      text: text,
+      revision: 1,
+      seq: ++_nextSeq,
+      baseline: _baseline(row),
+    );
+  }
+
+  void _dropIfSettled(String id) {
+    final pending = _pending[id];
+    if (pending == null) return;
+    if (_sameAsRow(pending.memo) ||
+        _sameAsBaseline(pending.baseline, pending.memo)) {
+      _pending.remove(id);
+    }
+  }
+
+  _Baseline _baseline(_Row? row) {
+    if (row == null) {
+      return const _Baseline(
+        content: '',
+        images: <String>[],
+        favorite: false,
+        deletedAt: null,
+        doneAt: null,
+        anchor: null,
+      );
+    }
+    final memo = Memo.fromJson(row.raw);
+    return _Baseline(
+      content: memo.content,
+      images: memo.imageFiles,
+      favorite: memo.isFavorite,
+      deletedAt: memo.deletedAt,
+      doneAt: memo.doneAt,
+      anchor: memo.favoriteAnchorId,
+    );
+  }
+
+  bool _sameAsRow(Memo memo) {
+    final row = _rows[memo.id];
+    if (row == null) return false;
+    return _samePayload(memo, Memo.fromJson(row.raw));
+  }
+
+  bool _sameAsBaseline(_Baseline baseline, Memo memo) {
+    return memo.content == baseline.content &&
+        listEquals(memo.imageFiles, baseline.images) &&
+        memo.isFavorite == baseline.favorite &&
+        memo.deletedAt == baseline.deletedAt &&
+        memo.doneAt == baseline.doneAt &&
+        memo.favoriteAnchorId == baseline.anchor;
+  }
+
+  void _notice(WebNoticeKind kind) {
+    hooks.notice?.call(kind);
   }
 
   Future<bool> _saveChanges({
@@ -360,6 +444,7 @@ class WebMemoStore {
   Future<bool> _save(List<Memo> incoming) async {
     if (_readLatched || !_everLoaded) {
       hooks.holdLocal?.call(true);
+      _notice(WebNoticeKind.readBlocked);
       return false;
     }
 
@@ -411,6 +496,7 @@ class WebMemoStore {
             usePendingBase: pending != null,
             flagsOnly: false,
             revision: pending?.revision ?? 0,
+            seq: pending?.seq,
           ),
         );
         continue;
@@ -429,6 +515,7 @@ class WebMemoStore {
           usePendingBase: pending != null,
           flagsOnly: displayOnly,
           revision: pending?.revision ?? 0,
+          seq: pending?.seq,
         ),
       );
     }
@@ -447,56 +534,107 @@ class WebMemoStore {
       }
     }
 
+    var soft = false;
+    var stopped = false;
     try {
-      for (final put in puts) {
+      for (final put in _oldestFirst(puts)) {
+        if (stopped) break;
         final outcome = await _put(put);
         if (outcome.status == _Status.auth) {
           hooks.authExpired?.call(true);
           hooks.holdLocal?.call(true);
-          return false;
+          _notice(WebNoticeKind.authExpired);
+          stopped = true;
+          break;
         }
         if (outcome.status == _Status.failed) {
           hooks.saveFailed?.call(true);
           hooks.holdLocal?.call(true);
-          return false;
+          _notice(WebNoticeKind.saveFailed);
+          stopped = true;
+          break;
+        }
+        if (outcome.status == _Status.rejected) {
+          soft = true;
+          continue;
         }
         if (outcome.status == _Status.conflict) {
+          if (outcome.discarded) {
+            soft = true;
+            listChanged = true;
+            continue;
+          }
           if (!outcome.forkSaved) {
-            hooks.saveFailed?.call(true);
-            hooks.holdLocal?.call(true);
-            return false;
+            soft = true;
+            continue;
           }
           conflicts += 1;
           listChanged = true;
         }
       }
-      for (final row in deletes) {
-        final outcome = await _delete(row);
-        if (outcome == _Status.auth) {
-          hooks.authExpired?.call(true);
-          hooks.holdLocal?.call(true);
-          return false;
+      if (!stopped) {
+        for (final row in deletes) {
+          final outcome = await _delete(row);
+          if (outcome == _Status.auth) {
+            hooks.authExpired?.call(true);
+            hooks.holdLocal?.call(true);
+            _notice(WebNoticeKind.authExpired);
+            stopped = true;
+            break;
+          }
+          if (outcome == _Status.failed) {
+            hooks.saveFailed?.call(true);
+            hooks.holdLocal?.call(true);
+            _notice(WebNoticeKind.saveFailed);
+            stopped = true;
+            break;
+          }
+          if (outcome == _Status.conflict) listChanged = true;
         }
-        if (outcome == _Status.failed) {
-          hooks.saveFailed?.call(true);
-          hooks.holdLocal?.call(true);
-          return false;
-        }
-        if (outcome == _Status.conflict) listChanged = true;
       }
     } catch (e) {
       debugPrint('[WebMemoStore.save] failed');
       hooks.saveFailed?.call(true);
       hooks.holdLocal?.call(true);
+      _notice(WebNoticeKind.saveFailed);
+      return false;
+    }
+    if (stopped) return false;
+    if (soft) {
+      hooks.saveFailed?.call(true);
+      hooks.holdLocal?.call(true);
+      _notice(WebNoticeKind.saveFailed);
+      if (conflicts > 0) {
+        hooks.conflict?.call();
+        _notice(WebNoticeKind.conflict);
+      }
+      if (listChanged) hooks.listChanged?.call();
       return false;
     }
 
     hooks.saveFailed?.call(false);
     hooks.authExpired?.call(false);
     hooks.holdLocal?.call(false);
-    if (conflicts > 0) hooks.conflict?.call();
+    if (conflicts > 0) {
+      hooks.conflict?.call();
+      _notice(WebNoticeKind.conflict);
+    }
     if (listChanged) hooks.listChanged?.call();
     return true;
+  }
+
+  List<_Put> _oldestFirst(List<_Put> puts) {
+    final indexed = [for (var i = 0; i < puts.length; i++) i];
+    indexed.sort((a, b) {
+      final as = puts[a].seq;
+      final bs = puts[b].seq;
+      if (as == null && bs == null) return a.compareTo(b);
+      if (as == null) return 1;
+      if (bs == null) return -1;
+      final bySeq = as.compareTo(bs);
+      return bySeq != 0 ? bySeq : a.compareTo(b);
+    });
+    return [for (final index in indexed) puts[index]];
   }
 
   Future<_Outcome> _put(_Put put) async {
@@ -519,11 +657,28 @@ class WebMemoStore {
       return const _Outcome(_Status.ok);
     }
     if (response.status == 409) {
-      final server = _rememberConflict(response.body, put);
+      final server = _rememberConflict(response.body);
+      if (server == null) {
+        _rows.remove(put.memo.id);
+        if (put.flagsOnly) {
+          _clearPendingIfCurrent(put);
+          return const _Outcome(
+            _Status.conflict,
+            forkSaved: true,
+            discarded: true,
+          );
+        }
+        final forkSaved = await _saveFork(put.memo, null);
+        if (forkSaved) _clearPendingIfCurrent(put);
+        return _Outcome(_Status.conflict, forkSaved: forkSaved);
+      }
       if (put.flagsOnly) return _retryFlags(put, server);
       final forkSaved = await _saveFork(put.memo, server);
       if (forkSaved) _clearPendingIfCurrent(put);
       return _Outcome(_Status.conflict, forkSaved: forkSaved);
+    }
+    if (response.status == 400 || response.status == 413) {
+      return const _Outcome(_Status.rejected);
     }
     return const _Outcome(_Status.failed);
   }
@@ -559,7 +714,11 @@ class WebMemoStore {
       _settlePut(put);
       return const _Outcome(_Status.ok);
     }
-    if (response.status == 409) _rememberConflict(response.body, put);
+    if (_isAuth(response.status)) return const _Outcome(_Status.auth);
+    if (response.status == 409) _rememberConflict(response.body);
+    if (response.status == 400 || response.status == 413 || response.status == 409) {
+      return const _Outcome(_Status.rejected);
+    }
     return const _Outcome(_Status.failed);
   }
 
@@ -583,10 +742,12 @@ class WebMemoStore {
   }
 
   Future<bool> _saveFork(Memo mine, _Row? server) async {
-    if (server == null) return false;
-    if (_forkOf.containsKey(server.id)) return true;
+    final anchor = server?.id ?? mine.id;
+    if (_forkOf.containsKey(anchor)) return true;
     final fork = _forkMemo(mine, null, null);
-    final sortIndex = _sortJustAfter(server.sortIndex);
+    final sortIndex = server == null
+        ? _sortAtEnd()
+        : _sortJustAfter(server.sortIndex);
     final memoJson = fork.toJson();
     final response = await _send(
       'PUT',
@@ -595,10 +756,21 @@ class WebMemoStore {
     );
     if (response.status != 200) return false;
     _rememberResponse(response.body, fallback: memoJson, sortIndex: sortIndex);
-    _forkOf[server.id] = fork.id;
-    _moveEditPin(server.id, fork.id);
-    hooks.rewrite?.call(WebMemoRewrite(fromId: server.id, memo: fork));
+    _forkOf[anchor] = fork.id;
+    _moveEditPin(anchor, fork.id);
+    hooks.rewrite?.call(WebMemoRewrite(fromId: mine.id, memo: fork));
     return true;
+  }
+
+  double _sortAtEnd() {
+    var maxIndex = 0.0;
+    var any = false;
+    for (final row in _rows.values) {
+      any = true;
+      if (row.sortIndex > maxIndex) maxIndex = row.sortIndex;
+    }
+    if (!any) return 1;
+    return maxIndex + 1;
   }
 
   Future<_Status> _delete(_Row row) async {
@@ -613,7 +785,11 @@ class WebMemoStore {
       return _Status.ok;
     }
     if (response.status == 409) {
-      _rememberConflict(response.body, null);
+      final server = _rememberConflict(response.body);
+      if (server == null) {
+        _rows.remove(row.id);
+        return _Status.ok;
+      }
       return _Status.conflict;
     }
     return _Status.failed;
@@ -721,16 +897,16 @@ class WebMemoStore {
     if (row != null) _rows[row.id] = row;
   }
 
-  _Row? _rememberConflict(String body, _Put? put) {
+  _Row? _rememberConflict(String body) {
     final decoded = _tryDecode(body);
-    if (decoded is Map) {
+    if (decoded is Map && decoded['memo'] is Map) {
       final row = _rowFrom(decoded['memo'], decoded['sortIndex']);
       if (row != null) {
         _rows[row.id] = row;
         return row;
       }
     }
-    return put?.row;
+    return null;
   }
 
   Map<String, dynamic> _merge(_Put put) {
@@ -989,6 +1165,7 @@ class _Put {
     this.usePendingBase = false,
     this.flagsOnly = false,
     this.revision = 0,
+    this.seq,
   });
 
   final Memo memo;
@@ -999,6 +1176,7 @@ class _Put {
   final bool usePendingBase;
   final bool flagsOnly;
   final int revision;
+  final int? seq;
 }
 
 class _Pin {
@@ -1009,27 +1187,50 @@ class _Pin {
   String? base;
 }
 
+class _Baseline {
+  const _Baseline({
+    required this.content,
+    required this.images,
+    required this.favorite,
+    required this.deletedAt,
+    required this.doneAt,
+    required this.anchor,
+  });
+
+  final String content;
+  final List<String> images;
+  final bool favorite;
+  final DateTime? deletedAt;
+  final DateTime? doneAt;
+  final String? anchor;
+}
+
 class _Pending {
   _Pending({
     required this.memo,
     required this.baseUpdatedAt,
     required this.text,
     required this.revision,
+    required this.seq,
+    required this.baseline,
   });
 
   Memo memo;
   String? baseUpdatedAt;
   bool text;
   int revision;
+  final int seq;
+  final _Baseline baseline;
 }
 
-enum _Status { ok, auth, conflict, failed }
+enum _Status { ok, auth, conflict, failed, rejected }
 
 class _Outcome {
-  const _Outcome(this.status, {this.forkSaved = false});
+  const _Outcome(this.status, {this.forkSaved = false, this.discarded = false});
 
   final _Status status;
   final bool forkSaved;
+  final bool discarded;
 }
 
 class _Response {
