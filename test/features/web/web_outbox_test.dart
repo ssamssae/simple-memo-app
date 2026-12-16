@@ -445,4 +445,430 @@ void main() {
     );
     expect(store.visible.single.content, '두 번');
   });
+
+  group('라운드 5 저장 길', () {
+    const t0 = '2026-12-15T01:00:00.000Z';
+    const t1 = '2026-12-15T02:00:00.000Z';
+
+    Map<String, dynamic> memoJson(
+      String id,
+      String content, {
+      String at = t0,
+      bool favorite = false,
+      String? deletedAt,
+      String? doneAt,
+    }) {
+      return {
+        'id': id,
+        'content': content,
+        'isFavorite': favorite,
+        'createdAt': '2026-12-15T00:00:00.000Z',
+        'updatedAt': at,
+        'deletedAt': ?deletedAt,
+        'doneAt': ?doneAt,
+      };
+    }
+
+    WebMemoStore open(
+      Map<String, Map<String, Object>> rows, {
+      Duration putDelay = Duration.zero,
+      Duration conflictDelay = Duration.zero,
+      bool Function()? failGet,
+      bool Function()? failPut,
+      List<String>? log,
+    }) {
+      return WebMemoStore(
+        origin: Uri.parse('http://memo.test'),
+        client: MockClient((request) async {
+          if (request.method == 'GET') {
+            if (failGet?.call() ?? false) {
+              log?.add('GET 실패');
+              throw http.ClientException('offline');
+            }
+            log?.add('GET');
+            return jsonResponse({
+              'memos': [
+                for (final entry in rows.entries)
+                  {
+                    'memo': jsonDecode(jsonEncode(entry.value['memo'])),
+                    'sortIndex': entry.value['sortIndex'],
+                  },
+              ],
+            }, 200);
+          }
+          final id = request.url.pathSegments.last;
+          if (failPut?.call() ?? false) {
+            log?.add('${request.method} $id 실패');
+            throw http.ClientException('offline');
+          }
+          if (putDelay > Duration.zero) {
+            await Future<void>.delayed(putDelay);
+          }
+          if (request.method == 'DELETE') {
+            final memo = rows[id]?['memo'] as Map?;
+            final ok = memo != null &&
+                memo['deletedAt'] != null &&
+                memo['updatedAt'] == request.url.queryParameters['baseUpdatedAt'];
+            log?.add('DELETE $id ${ok ? 200 : 409}');
+            if (!ok) {
+              return jsonResponse(rows[id] ?? {'error': 'conflict'}, 409);
+            }
+            rows.remove(id);
+            return jsonResponse({'ok': true}, 200);
+          }
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final memo = Map<String, dynamic>.from(body['memo'] as Map);
+          final stored = rows[id];
+          final storedAt = stored == null
+              ? null
+              : (stored['memo'] as Map)['updatedAt'];
+          final base = body['baseUpdatedAt'];
+          final ok = base == null ? stored == null : storedAt == base;
+          log?.add(
+            'PUT $id ${ok ? 200 : 409} ${memo['content']} fav=${memo['isFavorite']}',
+          );
+          if (!ok && conflictDelay > Duration.zero) {
+            await Future<void>.delayed(conflictDelay);
+          }
+          if (!ok) {
+            return jsonResponse(stored ?? {'error': 'conflict'}, 409);
+          }
+          rows[id] = Map<String, Object>.from({
+            'memo': Map<String, Object>.from(memo),
+            'sortIndex': body['sortIndex'] as Object,
+          });
+          return jsonResponse(rows[id]!, 200);
+        }),
+      );
+    }
+
+    String textOf(Map<String, Map<String, Object>> rows, String id) =>
+        (rows[id]!['memo'] as Map)['content'] as String;
+
+    String? copyText(Map<String, Map<String, Object>> rows) {
+      for (final entry in rows.entries) {
+        if (entry.key == 'a' || entry.key == 'b') continue;
+        return (entry.value['memo'] as Map)['content'] as String;
+      }
+      return null;
+    }
+
+    test('CA. 즐겨찾기를 보내는 중에 끄면 꺼진 채로 남는다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      final log = <String>[];
+      final store = open(
+        rows,
+        putDelay: const Duration(milliseconds: 80),
+        log: log,
+      );
+      final opened = await store.loadMemos();
+      final first = store.saveChanges(
+        changed: [opened.single.copyWith(isFavorite: true)],
+        flagsOnly: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final second = store.saveChanges(
+        changed: [store.visible.single.copyWith(isFavorite: false)],
+        flagsOnly: true,
+      );
+      await first;
+      await second;
+      expect((rows['a']!['memo'] as Map)['isFavorite'], isFalse);
+      expect(log.any((line) => line.contains('fav=true')), isTrue);
+      expect(log.last, contains('fav=false'));
+    });
+
+    test('CB. 글을 보내는 중에 원래 글로 되돌리면 서버는 원본이다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      final log = <String>[];
+      final store = open(
+        rows,
+        putDelay: const Duration(milliseconds: 80),
+        log: log,
+      );
+      final opened = await store.loadMemos();
+      final first = store.saveChanges(
+        changed: [
+          opened.single.copyWith(
+            content: '원본 더',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final second = store.saveChanges(changed: [opened.single]);
+      await first;
+      await second;
+      expect(textOf(rows, 'a'), '원본');
+      expect(log.any((line) => line.contains('200 원본 더')), isTrue);
+      expect(log.last, contains('200 원본 fav'));
+    });
+
+    test('CC. 충돌 사본이 생긴 뒤 원본 즐겨찾기는 원본으로 간다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+        'b': {'memo': memoJson('b', '둘째'), 'sortIndex': 2},
+      };
+      final store = open(rows);
+      final opened = await store.loadMemos();
+      rows['a'] = {'memo': memoJson('a', '다른 기기 글', at: t1), 'sortIndex': 1};
+      await store.saveChanges(
+        changed: [
+          opened.singleWhere((memo) => memo.id == 'a').copyWith(
+            content: '원본 내가 쓴 글',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      final server = store.visible.singleWhere((memo) => memo.id == 'a');
+      expect(
+        await store.saveChanges(
+          changed: [server.copyWith(isFavorite: true)],
+          flagsOnly: true,
+        ),
+        isTrue,
+      );
+      expect(textOf(rows, 'a'), '다른 기기 글');
+      expect((rows['a']!['memo'] as Map)['isFavorite'], isTrue);
+      expect(copyText(rows), contains('원본 내가 쓴 글'));
+      expect(copyText(rows), isNot(contains('다른 기기 글')));
+    });
+
+    test('CD. 충돌 사본이 생긴 뒤 원본 삭제는 원본으로 간다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+        'b': {'memo': memoJson('b', '둘째'), 'sortIndex': 2},
+      };
+      final store = open(rows);
+      final opened = await store.loadMemos();
+      rows['a'] = {'memo': memoJson('a', '다른 기기 글', at: t1), 'sortIndex': 1};
+      await store.saveChanges(
+        changed: [
+          opened.singleWhere((memo) => memo.id == 'a').copyWith(
+            content: '원본 내가 쓴 글',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      final server = store.visible.singleWhere((memo) => memo.id == 'a');
+      await store.saveChanges(
+        changed: [server.copyWith(deletedAt: DateTime.utc(2026, 12, 16))],
+        flagsOnly: true,
+      );
+      expect((rows['a']!['memo'] as Map)['deletedAt'], isNotNull);
+      expect(copyText(rows), contains('원본 내가 쓴 글'));
+    });
+
+    test('CM. 충돌 사본이 생긴 뒤 원본을 이어 쓰면 원본 글이 바뀐다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+        'b': {'memo': memoJson('b', '둘째'), 'sortIndex': 2},
+      };
+      final store = open(rows);
+      final opened = await store.loadMemos();
+      rows['a'] = {'memo': memoJson('a', '다른 기기 글', at: t1), 'sortIndex': 1};
+      await store.saveChanges(
+        changed: [
+          opened.singleWhere((memo) => memo.id == 'a').copyWith(
+            content: '원본 내가 쓴 글',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      final server = store.visible.singleWhere((memo) => memo.id == 'a');
+      await store.saveChanges(
+        changed: [
+          server.copyWith(
+            content: '다른 기기 글 이어서',
+            updatedAt: DateTime.utc(2026, 12, 15, 4),
+          ),
+        ],
+      );
+      expect(textOf(rows, 'a'), '다른 기기 글 이어서');
+      expect(copyText(rows), contains('원본 내가 쓴 글'));
+    });
+
+    test('CE. 완료를 연달아 풀어도 다른 기기 글을 덮지 않는다', () async {
+      final rows = {
+        'a': {
+          'memo': memoJson('a', '원본', doneAt: t0),
+          'sortIndex': 1,
+        },
+        'b': {
+          'memo': memoJson('b', '둘째', doneAt: t0),
+          'sortIndex': 2,
+        },
+      };
+      final log = <String>[];
+      final store = open(
+        rows,
+        putDelay: const Duration(milliseconds: 80),
+        log: log,
+      );
+      await store.loadMemos();
+      rows['a'] = {
+        'memo': memoJson('a', '다른 기기 글', at: t1, doneAt: t0),
+        'sortIndex': 1,
+      };
+      List<Memo> undone(String id) => [
+        for (final memo in store.visible)
+          memo.id == id ? memo.copyWith(doneAt: null) : memo,
+      ];
+      final first = store.saveMemos(undone('a'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final second = store.saveMemos(undone('b'));
+      await first;
+      await second;
+      expect(textOf(rows, 'a'), '다른 기기 글');
+      expect((rows['a']!['memo'] as Map)['doneAt'], isNull);
+      expect((rows['b']!['memo'] as Map)['doneAt'], isNull);
+      expect(log.any((line) => line.startsWith('PUT a 200 원본 ')), isFalse);
+    });
+
+    test('CF. 첫 읽기가 실패해도 다음 읽기 성공 뒤 저장한다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      var failGet = true;
+      final log = <String>[];
+      final store = open(rows, failGet: () => failGet, log: log);
+      expect(await store.loadMemos(), isEmpty);
+      failGet = false;
+      final opened = await store.loadMemos();
+      await store.saveChanges(
+        changed: [
+          opened.single.copyWith(
+            content: '원본 길게 쓴 글',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      expect(textOf(rows, 'a'), '원본 길게 쓴 글');
+      expect(log.any((line) => line.contains('PUT a 200 원본 길게 쓴 글')), isTrue);
+    });
+
+    test('CG. 휴지통 비우기가 실패해도 다시 읽으면 지운다', () async {
+      final rows = {
+        'a': {
+          'memo': memoJson('a', '원본', deletedAt: t0),
+          'sortIndex': 1,
+        },
+        'b': {'memo': memoJson('b', '둘째'), 'sortIndex': 2},
+      };
+      var failPut = true;
+      final log = <String>[];
+      final store = open(rows, failPut: () => failPut, log: log);
+      await store.loadMemos();
+      await store.saveMemos([
+        for (final memo in store.visible)
+          if (memo.deletedAt == null) memo,
+      ]);
+      failPut = false;
+      await store.loadMemos();
+      expect(rows.containsKey('a'), isFalse);
+      expect(log, contains('DELETE a 200'));
+    });
+
+    test('CJ. 표시 변경이 다른 기기 글에 얹히면 이어 쓴 글은 사본이 된다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      var failPut = false;
+      final store = open(rows, failPut: () => failPut);
+      final opened = await store.loadMemos();
+      failPut = true;
+      await store.saveChanges(
+        changed: [opened.single.copyWith(isFavorite: true)],
+        flagsOnly: true,
+      );
+      failPut = false;
+      rows['a'] = {'memo': memoJson('a', '다른 기기 글', at: t1), 'sortIndex': 1};
+      final token = store.beginEdit(store.visible.single);
+      await store.loadMemos();
+      await store.saveChanges(
+        changed: [
+          store.visible.single.copyWith(
+            content: '원본 이어서',
+            updatedAt: DateTime.utc(2026, 12, 15, 4),
+          ),
+        ],
+      );
+      store.endEdit(token);
+      expect(textOf(rows, 'a'), '다른 기기 글');
+      expect(copyText(rows), contains('원본 이어서'));
+    });
+
+    test('CK. 즐겨찾기 충돌이 오가는 동안 이어 쓰면 사본이 된다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      final store = open(
+        rows,
+        conflictDelay: const Duration(milliseconds: 80),
+      );
+      final opened = await store.loadMemos();
+      rows['a'] = {'memo': memoJson('a', '다른 기기 글', at: t1), 'sortIndex': 1};
+      final first = store.saveChanges(
+        changed: [opened.single.copyWith(isFavorite: true)],
+        flagsOnly: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      store.beginEdit(store.visible.single);
+      final second = store.saveChanges(
+        changed: [
+          opened.single.copyWith(
+            content: '원본 이어서',
+            updatedAt: DateTime.utc(2026, 12, 15, 4),
+          ),
+        ],
+      );
+      await first;
+      await second;
+      expect(textOf(rows, 'a'), '다른 기기 글');
+      expect(copyText(rows), contains('원본 이어서'));
+    });
+
+    test('CN. 보내는 중에 이어 쓴 마지막 글이 남는다', () async {
+      final rows = {
+        'a': {'memo': memoJson('a', '원본'), 'sortIndex': 1},
+      };
+      final store = open(rows, putDelay: const Duration(milliseconds: 80));
+      final opened = await store.loadMemos();
+      final first = store.saveChanges(
+        changed: [
+          opened.single.copyWith(
+            content: '하나',
+            updatedAt: DateTime.utc(2026, 12, 15, 3),
+          ),
+        ],
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final second = store.saveChanges(
+        changed: [
+          opened.single.copyWith(
+            content: '하나 둘',
+            updatedAt: DateTime.utc(2026, 12, 15, 4),
+          ),
+        ],
+      );
+      await first;
+      await second;
+      final token = store.beginEdit(store.visible.single);
+      await store.saveChanges(
+        changed: [
+          store.visible.single.copyWith(
+            content: '하나 둘 셋',
+            updatedAt: DateTime.utc(2026, 12, 15, 5),
+          ),
+        ],
+      );
+      store.endEdit(token);
+      expect(rows.length, 1);
+      expect(textOf(rows, 'a'), '하나 둘 셋');
+    });
+  });
 }

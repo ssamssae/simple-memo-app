@@ -231,16 +231,16 @@ class MemoStorage {
     return _removeWhere((m) => m.deletedAt != null);
   }
 
-  /// 웹 영구삭제. 지금 보이는 목록에서 빼고, 읽기를 먼저 하지 않는다.
+  /// 웹 영구삭제. 빠진 id 만 저장 문의 removed 로 보내고, 읽기를 먼저 하지 않는다.
   static Future<int> _webPurge(bool Function(Memo) shouldRemove) async {
-    final all = _webMemos.visible;
-    final removed = all.where(shouldRemove).toList();
-    if (removed.isEmpty) return 0;
-    final survivors = [
-      for (final memo in all)
-        if (!shouldRemove(memo)) memo,
+    final removed = [
+      for (final memo in _webMemos.visible)
+        if (shouldRemove(memo)) memo.id,
     ];
-    if (!await _webMemos.saveMemos(survivors)) return 0;
+    if (removed.isEmpty) return 0;
+    if (!await _webMemos.saveChanges(changed: const [], removed: removed)) {
+      return 0;
+    }
     return removed.length;
   }
 

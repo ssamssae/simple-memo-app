@@ -217,18 +217,9 @@ class _SearchScreenState extends State<SearchScreen> {
             // 편집 화면은 영속하지 않고 콜백에 위임(메모 리스트 화면과 동일 패턴).
             onSave: (updated) {
               if (kIsWeb) {
-                _webEditSave = (_webEditSave ?? Future<void>.value()).then(
-                  (_) async {
-                    await MemoStorage.saveWebChanges(changed: [updated]);
-                    if (!mounted) return;
-                    setState(() => _all = MemoStorage.webVisibleMemos());
-                  },
-                  onError: (Object _, StackTrace _) async {
-                    await MemoStorage.saveWebChanges(changed: [updated]);
-                    if (!mounted) return;
-                    setState(() => _all = MemoStorage.webVisibleMemos());
-                  },
-                );
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                _webEditSave = MemoStorage.saveWebChanges(changed: [updated]);
+                if (mounted) setState(() => _all = MemoStorage.webVisibleMemos());
                 return;
               }
               final i = _all.indexWhere((m) => m.id == updated.id);

@@ -514,11 +514,8 @@ class MemoListScreenState extends State<MemoListScreen>
               }
               final order = [for (final memo in _memos) memo.id];
               if (kIsWeb) {
-                lastSave = (lastSave ?? Future<void>.value()).then(
-                  (_) => _saveMemos(changed: [newMemo], order: order),
-                  onError: (Object _, StackTrace _) =>
-                      _saveMemos(changed: [newMemo], order: order),
-                );
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                lastSave = _saveMemos(changed: [newMemo], order: order);
               } else {
                 lastSave = _saveMemos();
               }
@@ -529,11 +526,7 @@ class MemoListScreenState extends State<MemoListScreen>
               setState(() => _memos.removeWhere((m) => m.id == memoId));
               if (memoId == insertedId) insertedId = null;
               if (kIsWeb) {
-                lastSave = (lastSave ?? Future<void>.value()).then(
-                  (_) => _saveMemos(removed: [memoId]),
-                  onError: (Object _, StackTrace _) =>
-                      _saveMemos(removed: [memoId]),
-                );
+                lastSave = _saveMemos(removed: [memoId]);
               } else {
                 lastSave = _saveMemos();
               }
@@ -576,22 +569,15 @@ class MemoListScreenState extends State<MemoListScreen>
                   : -1;
               if (byUpdated == -1 && opened == -1) {
                 if (!kIsWeb) return;
-                lastSave = (lastSave ?? Future<void>.value()).then(
-                  (_) => _saveMemos(changed: [updatedMemo]),
-                  onError: (Object _, StackTrace _) =>
-                      _saveMemos(changed: [updatedMemo]),
-                );
+                lastSave = _saveMemos(changed: [updatedMemo]);
                 return;
               }
               setState(() {
                 _memos[byUpdated != -1 ? byUpdated : opened] = updatedMemo;
               });
               if (kIsWeb) {
-                lastSave = (lastSave ?? Future<void>.value()).then(
-                  (_) => _saveMemos(changed: [updatedMemo]),
-                  onError: (Object _, StackTrace _) =>
-                      _saveMemos(changed: [updatedMemo]),
-                );
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                lastSave = _saveMemos(changed: [updatedMemo]);
               } else {
                 _saveMemos();
               }

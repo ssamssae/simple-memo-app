@@ -88,9 +88,13 @@ class WebMemoStore {
   int _nextPin = 0;
 
   /// 아직 서버에 안 간 변경. 메모 id 마다 최대 1개. 오래된 것부터 보낸다.
-  /// 기준 `updatedAt` 과 기준 글은 이 변경을 처음 만들 때 값이고, 다시 읽기·편집 닫힘으로 바꾸지 않는다.
+  /// 기준 `updatedAt` 과 기준 글은 이 변경을 처음 만들 때 값이다.
+  /// 다시 읽기·편집 닫힘으로는 바꾸지 않는다. 200 으로 서버 글이 내가 보낸 글과 같을 때만 옮긴다.
   final Map<String, _Pending> _pending = {};
   final Set<String> _pendingRemovals = {};
+
+  /// saveMemos 가 본 순서. 보낼 목록을 만들 때만 쓰고, 성공하면 비운다.
+  List<String>? _pendingOrder;
   int _nextSeq = 0;
 
   /// 읽기를 시작한 뒤 이 값이 늘면, 그 읽기 응답으로 기억한 행을 바꾸지 않는다.
@@ -118,7 +122,7 @@ class WebMemoStore {
   Future<bool> saveMemos(List<Memo> memos) {
     noteWrite();
     _stageIncoming(memos);
-    return _enqueue(() => _save(memos));
+    return _enqueue(_flushPending);
   }
 
   /// 최신 목록에 [changed] 만 얹어 저장한다. [removed] 는 목록에서 뺀다.
@@ -131,12 +135,13 @@ class WebMemoStore {
     bool flagsOnly = false,
   }) {
     noteWrite();
+    if (order != null) _pendingOrder = List<String>.of(order);
     _stageChanges(
       changed: changed,
       removed: removed,
       flagsOnly: flagsOnly,
     );
-    return _enqueue(() => _saveChanges(removed: removed, order: order));
+    return _enqueue(_flushPending);
   }
 
   /// 이 화면이 메모를 고쳤다. 이미 떠나 있는 읽기는 행을 덮지 않는다.
@@ -204,11 +209,15 @@ class WebMemoStore {
       _forkOf.clear();
       // 편집 중 기준(_editBase)은 다시 읽기로 바꾸지 않는다.
       _everLoaded = true;
+      // 첫 읽기가 한 번 실패해도, 다음 읽기에 성공하면 저장을 다시 보낸다.
+      _readLatched = false;
       hooks.loaded?.call();
       hooks.authExpired?.call(false);
-      if (!_readLatched) hooks.readFailed?.call(false);
-      if (_pending.isNotEmpty || _pendingRemovals.isNotEmpty) {
-        await _save(_view());
+      hooks.readFailed?.call(false);
+      if (_pending.isNotEmpty ||
+          _pendingRemovals.isNotEmpty ||
+          _pendingOrder != null) {
+        await _flushPending();
       }
       return _view();
     } on _AuthSignal {
@@ -240,6 +249,7 @@ class WebMemoStore {
     required List<String> removed,
     required bool flagsOnly,
   }) {
+    final before = _pending.length + _pendingRemovals.length;
     for (final id in removed) {
       _pending.remove(id);
       _pendingRemovals.add(id);
@@ -248,28 +258,65 @@ class WebMemoStore {
       if (_pendingRemovals.contains(memo.id)) continue;
       _stageMemo(memo, flagsOnly: flagsOnly);
     }
-  }
-
-  /// 검색·완료·휴지통이 넘긴 목록. 글이 같으면 표시만 얹고, 글이 다르면 그 id 의 옛 실패분을 바꾼다.
-  void _stageIncoming(List<Memo> memos) {
-    for (final memo in memos) {
-      if (_pendingRemovals.contains(memo.id)) continue;
-      final existing = _pending[memo.id];
-      final row = _rows[memo.id];
-      final basis = existing?.memo ?? (row == null ? null : Memo.fromJson(row.raw));
-      if (basis != null &&
-          !_textDiffersMemo(memo, basis) &&
-          _flagsDiffer(memo, basis)) {
-        _stageMemo(memo, flagsOnly: true);
-      } else if (basis == null ||
-          _textDiffersMemo(memo, basis) ||
-          _flagsDiffer(memo, basis)) {
-        _stageMemo(memo, flagsOnly: false);
-      }
+    if (_pending.length + _pendingRemovals.length != before || changed.isNotEmpty) {
+      hooks.listChanged?.call();
     }
   }
 
+  /// 부를 때의 보이는 목록과 비교해 바뀐 것만 적는다.
+  /// 화면이 준 메모 전체를 보내기에 넘기지 않는다.
+  void _stageIncoming(List<Memo> memos) {
+    final visible = _view();
+    final incomingIds = memos.map((memo) => memo.id).toSet();
+    var dirty = false;
+    for (final memo in visible) {
+      if (incomingIds.contains(memo.id) || memo.deletedAt == null) continue;
+      _pending.remove(memo.id);
+      _pendingRemovals.add(memo.id);
+      dirty = true;
+    }
+    final visibleById = {for (final memo in visible) memo.id: memo};
+    for (final memo in memos) {
+      if (_pendingRemovals.contains(memo.id)) continue;
+      final basis = visibleById[memo.id];
+      if (basis == null || _textDiffersMemo(memo, basis)) {
+        _stageMemo(memo, flagsOnly: false);
+        dirty = true;
+      } else if (_flagsDiffer(memo, basis)) {
+        _stageMemo(memo, flagsOnly: true);
+        dirty = true;
+      }
+    }
+    final visibleKept = [
+      for (final memo in visible)
+        if (incomingIds.contains(memo.id)) memo.id,
+    ];
+    final incomingOrder = [for (final memo in memos) memo.id];
+    if (!listEquals(visibleKept, incomingOrder)) {
+      _pendingOrder = incomingOrder;
+      dirty = true;
+    }
+    if (dirty) hooks.listChanged?.call();
+  }
+
   void _stageMemo(Memo incoming, {required bool flagsOnly}) {
+    if (!flagsOnly) {
+      final pin = _newestPin(incoming.id);
+      // 사본으로 옮기는 것은, 충돌 전에 연 편집이 옛 id 로 늦게 낸 글뿐이다.
+      if (pin != null &&
+          pin.openedId == incoming.id &&
+          pin.currentId != incoming.id) {
+        _stageMemo(
+          _retarget(
+            incoming,
+            pin.currentId,
+            content: _conflictContent(incoming.content),
+          ),
+          flagsOnly: false,
+        );
+        return;
+      }
+    }
     final id = incoming.id;
     final row = _rows[id];
     final existing = _pending[id];
@@ -335,7 +382,8 @@ class WebMemoStore {
 
   void _dropIfSettled(String id) {
     final pending = _pending[id];
-    if (pending == null) return;
+    // 보내는 중이면 기준과 같아져도 지우지 않는다. 200·실패 뒤에 다시 본다.
+    if (pending == null || pending.inflight) return;
     if (_sameAsRow(pending.memo) ||
         _sameAsBaseline(pending.baseline, pending.memo)) {
       _pending.remove(id);
@@ -383,16 +431,19 @@ class WebMemoStore {
     hooks.notice?.call(kind);
   }
 
-  Future<bool> _saveChanges({
-    required List<String> removed,
-    required List<String>? order,
-  }) async {
-    final removals = {..._pendingRemovals, ...removed};
-    final pending = {for (final entry in _pending.entries) entry.key: entry.value.memo};
-    final next = _overlay(pending: pending, removed: removals, order: order);
-    final ok = await _save(next);
-    if (ok) _pendingRemovals.removeAll(removals);
-    return ok;
+  /// 보내는 순간의 행과 안 간 변경으로 목록을 만든다.
+  Future<bool> _flushPending() async {
+    final removals = Set<String>.of(_pendingRemovals);
+    final orderAtStart = _pendingOrder == null
+        ? null
+        : List<String>.of(_pendingOrder!);
+    final ok = await _save(_view());
+    if (!ok) return false;
+    _pendingRemovals.removeAll(removals);
+    if (orderAtStart != null && listEquals(orderAtStart, _pendingOrder)) {
+      _pendingOrder = null;
+    }
+    return true;
   }
 
   /// 서버가 기억한 목록 위에, 이번 변경과 이전에 실패한 변경만 얹는다.
@@ -433,11 +484,13 @@ class WebMemoStore {
 
   /// 화면에 돌려줄 목록. 서버 행 위에 아직 못 저장한 변경만 얹는다.
   List<Memo> _view() {
-    if (_pending.isEmpty && _pendingRemovals.isEmpty) return _sortedMemos();
+    if (_pending.isEmpty && _pendingRemovals.isEmpty && _pendingOrder == null) {
+      return _sortedMemos();
+    }
     return _overlay(
       pending: {for (final entry in _pending.entries) entry.key: entry.value.memo},
       removed: _pendingRemovals,
-      order: null,
+      order: _pendingOrder,
     );
   }
 
@@ -455,31 +508,6 @@ class WebMemoStore {
     var conflicts = 0;
 
     for (final memo in incoming) {
-      final forkId = _forkOf[memo.id];
-      if (forkId != null) {
-        final server = _rows[memo.id];
-        if (server != null && _fieldsDiffer(memo, server)) {
-          final forkRow = _rows[forkId];
-          final forked = _forkMemo(memo, forkId, forkRow);
-          final forkSort = forkRow?.sortIndex ?? _sortJustAfter(server.sortIndex);
-          if (forkRow == null ||
-              _fieldsDiffer(forked, forkRow) ||
-              forkSort != forkRow.sortIndex) {
-            puts.add(
-              _Put(
-                memo: forked,
-                row: forkRow,
-                sortIndex: forkSort,
-                keepUpdatedAt: false,
-              ),
-            );
-          }
-          listChanged = true;
-          continue;
-        }
-        _forkOf.remove(memo.id);
-      }
-
       final row = _rows[memo.id];
       final nextSort = sortOf[memo.id] ?? 1;
       final pending = _pending[memo.id];
@@ -534,11 +562,17 @@ class WebMemoStore {
       }
     }
 
+    final ordered = _oldestFirst(puts);
+    for (final put in ordered) {
+      _pending[put.memo.id]?.inflight = true;
+    }
     var soft = false;
     var stopped = false;
+    final started = <String>{};
     try {
-      for (final put in _oldestFirst(puts)) {
+      for (final put in ordered) {
         if (stopped) break;
+        started.add(put.memo.id);
         final outcome = await _put(put);
         if (outcome.status == _Status.auth) {
           hooks.authExpired?.call(true);
@@ -594,12 +628,21 @@ class WebMemoStore {
       }
     } catch (e) {
       debugPrint('[WebMemoStore.save] failed');
+      for (final put in ordered) {
+        _failInflight(put);
+      }
       hooks.saveFailed?.call(true);
       hooks.holdLocal?.call(true);
       _notice(WebNoticeKind.saveFailed);
       return false;
     }
-    if (stopped) return false;
+    if (stopped) {
+      for (final put in ordered) {
+        if (started.contains(put.memo.id)) continue;
+        _failInflight(put);
+      }
+      return false;
+    }
     if (soft) {
       hooks.saveFailed?.call(true);
       hooks.holdLocal?.call(true);
@@ -638,6 +681,14 @@ class WebMemoStore {
   }
 
   Future<_Outcome> _put(_Put put) async {
+    final outcome = await _sendPut(put);
+    if (outcome.status != _Status.ok && outcome.status != _Status.conflict) {
+      _failInflight(put);
+    }
+    return outcome;
+  }
+
+  Future<_Outcome> _sendPut(_Put put) async {
     final memoJson = _merge(put);
     final response = await _send(
       'PUT',
@@ -669,12 +720,20 @@ class WebMemoStore {
           );
         }
         final forkSaved = await _saveFork(put.memo, null);
-        if (forkSaved) _clearPendingIfCurrent(put);
+        if (forkSaved) {
+          _relocateAfterFork(put);
+        } else {
+          _pending[put.memo.id]?.inflight = false;
+        }
         return _Outcome(_Status.conflict, forkSaved: forkSaved);
       }
       if (put.flagsOnly) return _retryFlags(put, server);
       final forkSaved = await _saveFork(put.memo, server);
-      if (forkSaved) _clearPendingIfCurrent(put);
+      if (forkSaved) {
+        _relocateAfterFork(put);
+      } else {
+        _pending[put.memo.id]?.inflight = false;
+      }
       return _Outcome(_Status.conflict, forkSaved: forkSaved);
     }
     if (response.status == 400 || response.status == 413) {
@@ -723,22 +782,89 @@ class WebMemoStore {
   }
 
   void _settlePut(_Put put) {
-    _noteEditSaved(put.memo.id);
-    final pending = _pending[put.memo.id];
-    if (pending == null) return;
-    if (pending.revision == put.revision) {
-      _pending.remove(put.memo.id);
+    final id = put.memo.id;
+    final pending = _pending[id];
+    if (pending != null) pending.inflight = false;
+    final row = _rows[id];
+    // 서버 글이 이번에 보낸 글일 때만 기준을 옮긴다.
+    // 표시를 얹어 다시 보낸 200 은 보낸 글과 서버 글이 다르면 편집 기준을 그대로 둔다.
+    final echoed = row != null && !_textDiffers(put.memo, row);
+    if (echoed) _noteEditSaved(id);
+    if (pending == null || row == null) return;
+    final current = pending.revision == put.revision;
+    if (current && (echoed || put.flagsOnly)) {
+      _pending.remove(id);
       return;
     }
-    final row = _rows[put.memo.id];
-    if (row != null) pending.baseUpdatedAt = row.updatedAt;
+    if (!echoed) return;
+    pending.baseUpdatedAt = row.updatedAt;
+    pending.baseline = _baseline(row);
+    if (_sameAsRow(pending.memo) ||
+        _sameAsBaseline(pending.baseline, pending.memo)) {
+      _pending.remove(id);
+    }
+  }
+
+  void _failInflight(_Put put) {
+    final pending = _pending[put.memo.id];
+    if (pending == null) return;
+    pending.inflight = false;
+    if (_sameAsBaseline(pending.baseline, pending.memo)) {
+      _pending.remove(put.memo.id);
+    }
   }
 
   void _clearPendingIfCurrent(_Put put) {
     final pending = _pending[put.memo.id];
-    if (pending != null && pending.revision == put.revision) {
+    if (pending == null) return;
+    pending.inflight = false;
+    if (pending.revision == put.revision || !pending.text) {
       _pending.remove(put.memo.id);
     }
+  }
+
+  /// 충돌 저장이 오가는 동안 더 고친 글을 사본 id 의 안 간 변경으로 옮긴다.
+  void _relocateAfterFork(_Put put) {
+    final pending = _pending[put.memo.id];
+    if (pending == null) return;
+    pending.inflight = false;
+    if (pending.revision == put.revision) {
+      _pending.remove(put.memo.id);
+      return;
+    }
+    final forkId = _forkOf[put.memo.id];
+    if (forkId == null) return;
+    _pending.remove(put.memo.id);
+    final row = _rows[forkId];
+    _pending[forkId] = _Pending(
+      memo: _retarget(
+        pending.memo,
+        forkId,
+        content: _conflictContent(pending.memo.content),
+      ),
+      baseUpdatedAt: row?.updatedAt,
+      text: true,
+      revision: pending.revision,
+      seq: pending.seq,
+      baseline: _baseline(row),
+    );
+  }
+
+  Memo _retarget(Memo memo, String id, {String? content}) {
+    return Memo(
+      id: id,
+      content: content ?? memo.content,
+      isFavorite: memo.isFavorite,
+      createdAt: memo.createdAt,
+      updatedAt: memo.updatedAt,
+      deletedAt: memo.deletedAt,
+      semanticEmbedding: memo.semanticEmbedding,
+      semanticEmbeddingModel: memo.semanticEmbeddingModel,
+      semanticEmbeddingSource: memo.semanticEmbeddingSource,
+      imageFiles: memo.imageFiles,
+      favoriteAnchorId: memo.favoriteAnchorId,
+      doneAt: memo.doneAt,
+    );
   }
 
   Future<bool> _saveFork(Memo mine, _Row? server) async {
@@ -1220,7 +1346,8 @@ class _Pending {
   bool text;
   int revision;
   final int seq;
-  final _Baseline baseline;
+  _Baseline baseline;
+  bool inflight = false;
 }
 
 enum _Status { ok, auth, conflict, failed, rejected }

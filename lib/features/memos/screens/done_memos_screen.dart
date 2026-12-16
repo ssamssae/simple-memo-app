@@ -103,8 +103,38 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
   /// 저장값을 읽지 못하면 아무것도 쓰지 않는다.
   Future<bool> _mutate(List<Memo> Function(List<Memo>) change) async {
     if (kIsWeb) {
-      final next = change(MemoStorage.webVisibleMemos());
-      final saved = await MemoStorage.saveMemos(next);
+      final before = MemoStorage.webVisibleMemos();
+      final next = change(before);
+      final beforeById = {for (final memo in before) memo.id: memo};
+      final changed = <Memo>[];
+      var flagsOnly = true;
+      for (final memo in next) {
+        final old = beforeById[memo.id];
+        if (old == null) {
+          changed.add(memo);
+          flagsOnly = false;
+          continue;
+        }
+        final textChanged =
+            old.content != memo.content ||
+            !listEquals(old.imageFiles, memo.imageFiles);
+        final flagsChanged =
+            old.isFavorite != memo.isFavorite ||
+            old.deletedAt != memo.deletedAt ||
+            old.doneAt != memo.doneAt ||
+            old.favoriteAnchorId != memo.favoriteAnchorId;
+        if (!textChanged && !flagsChanged) continue;
+        changed.add(memo);
+        if (textChanged) flagsOnly = false;
+      }
+      if (changed.isEmpty) {
+        if (mounted) setState(() => _setAll(MemoStorage.webVisibleMemos()));
+        return true;
+      }
+      final saved = await MemoStorage.saveWebChanges(
+        changed: changed,
+        flagsOnly: flagsOnly,
+      );
       if (mounted) setState(() => _setAll(MemoStorage.webVisibleMemos()));
       if (!saved) return false;
       widget.onChanged?.call();
@@ -243,29 +273,24 @@ class DoneMemosScreenState extends State<DoneMemosScreen> {
           builder: (_) => MemoEditScreen(
             memo: memo,
             // 편집 화면은 저장을 콜백에 맡긴다(메모 목록·검색과 같은 패턴). 완료 표시는 그대로.
-            // 자동 저장(T-261202-105)으로 여러 번 올 수 있다 — 앞 저장이 끝난 뒤 차례로 쓴다.
-            onSave: (updated) => saving = (saving ?? Future<void>.value()).then(
-              (_) => _mutate((all) {
-                if (!kIsWeb) {
+            // 웹은 그 자리에서 적는다. 폰은 앞 저장이 끝난 뒤 차례로 쓴다.
+            onSave: (updated) {
+              if (kIsWeb) {
+                // 앞 저장을 기다리지 않는다. 그 자리에서 적고, 차례는 저장 부품이 지킨다.
+                saving = MemoStorage.saveWebChanges(changed: [updated]);
+                if (mounted) {
+                  setState(() => _setAll(MemoStorage.webVisibleMemos()));
+                }
+                return;
+              }
+              saving = (saving ?? Future<void>.value()).then(
+                (_) => _mutate((all) {
                   return [
                     for (final m in all) m.id == updated.id ? updated : m,
                   ];
-                }
-                final next = <Memo>[];
-                var found = false;
-                for (final m in all) {
-                  if (m.id == updated.id) {
-                    next.add(updated);
-                    found = true;
-                  } else {
-                    next.add(m);
-                  }
-                }
-                // 웹 충돌 사본 id 는 방금 읽은 목록에 없을 수 있다. 그 글도 저장한다.
-                if (!found) next.add(updated);
-                return next;
-              }),
-            ),
+                }),
+              );
+            },
           ),
         ),
       );
