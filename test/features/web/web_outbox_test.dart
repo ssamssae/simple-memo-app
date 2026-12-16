@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -1206,6 +1207,174 @@ void main() {
       );
       expect(rows.containsKey(fork.id), isFalse);
       expect(textOf(rows, 'a'), '다른 기기 글');
+    });
+  });
+
+  group('라운드 7 저장 길', () {
+    const otherAt = '2026-12-15T02:00:00.000Z';
+
+    test('EA. 끊긴 동안 고치고 영구 삭제하면 실패를 알리고 복구 뒤 없다', () async {
+      final rows = <String, Map<String, dynamic>>{
+        'a': row('a', '원본', 1),
+        'b': row('b', '둘째', 2),
+      };
+      var offline = false;
+      final notices = <WebNoticeKind>[];
+      final store = WebMemoStore(
+        origin: Uri.parse('http://memo.test'),
+        hooks: WebMemoHooks(notice: notices.add),
+        client: MockClient((request) async {
+          if (request.method == 'GET') {
+            return jsonResponse({'memos': rows.values.toList()}, 200);
+          }
+          if (offline) throw http.ClientException('offline');
+          final id = request.url.pathSegments.last;
+          if (request.method == 'DELETE') {
+            final memo = rows[id]?['memo'] as Map?;
+            final ok =
+                memo != null &&
+                memo['deletedAt'] != null &&
+                memo['updatedAt'] == request.url.queryParameters['baseUpdatedAt'];
+            if (!ok) {
+              return jsonResponse(rows[id] ?? {'error': 'conflict'}, 409);
+            }
+            rows.remove(id);
+            return jsonResponse({'ok': true}, 200);
+          }
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final memo = Map<String, dynamic>.from(body['memo'] as Map);
+          final stored = rows[id];
+          final storedAt = stored == null
+              ? null
+              : (stored['memo'] as Map)['updatedAt'];
+          final base = body['baseUpdatedAt'];
+          final ok = base == null ? stored == null : storedAt == base;
+          if (!ok) {
+            return jsonResponse(stored ?? {'error': 'conflict'}, 409);
+          }
+          rows[id] = {'memo': memo, 'sortIndex': body['sortIndex']};
+          return jsonResponse(rows[id]!, 200);
+        }),
+      );
+
+      await store.loadMemos();
+      offline = true;
+      expect(
+        await store.saveChanges(
+          changed: [
+            store.visible.singleWhere((memo) => memo.id == 'a').copyWith(
+              content: '원본 더',
+              updatedAt: DateTime.utc(2026, 12, 15, 3),
+            ),
+          ],
+        ),
+        isFalse,
+      );
+      expect(
+        await store.saveChanges(
+          changed: [
+            store.visible.singleWhere((memo) => memo.id == 'a').copyWith(
+              deletedAt: DateTime.utc(2026, 12, 16),
+            ),
+          ],
+          flagsOnly: true,
+        ),
+        isFalse,
+      );
+      final before = notices.length;
+      expect(
+        await store.saveChanges(changed: const [], removed: ['a']),
+        isFalse,
+      );
+      expect(notices.skip(before), contains(WebNoticeKind.saveFailed));
+      expect(store.visible.any((memo) => memo.id == 'a'), isFalse);
+      offline = false;
+      await store.loadMemos();
+      expect(rows.containsKey('a'), isFalse);
+      expect(
+        store.visible.any(
+          (memo) => memo.content == '원본' || memo.content == '원본 더',
+        ),
+        isFalse,
+      );
+      expect((rows['b']!['memo'] as Map)['content'], '둘째');
+    });
+
+    test('EJ. 순서 저장이 오가는 동안 자동 저장은 다른 기기 글을 덮지 않는다', () async {
+      final rows = <String, Map<String, dynamic>>{
+        'a': row('a', '원본', 1),
+        'b': row('b', '둘째', 2),
+        'c': row('c', '셋째', 3),
+      };
+      var offline = false;
+      final hold = Completer<void>();
+      final entered = Completer<void>();
+      var holdPuts = true;
+      final notices = <WebNoticeKind>[];
+      final store = WebMemoStore(
+        origin: Uri.parse('http://memo.test'),
+        hooks: WebMemoHooks(notice: notices.add),
+        client: MockClient((request) async {
+          if (request.method == 'GET') {
+            return jsonResponse({'memos': rows.values.toList()}, 200);
+          }
+          if (offline) throw http.ClientException('offline');
+          if (holdPuts) {
+            if (!entered.isCompleted) entered.complete();
+            await hold.future;
+          }
+          final id = request.url.pathSegments.last;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final memo = Map<String, dynamic>.from(body['memo'] as Map);
+          final stored = rows[id];
+          final storedAt = stored == null
+              ? null
+              : (stored['memo'] as Map)['updatedAt'];
+          final base = body['baseUpdatedAt'];
+          final ok = base == null ? stored == null : storedAt == base;
+          if (!ok) {
+            return jsonResponse(stored ?? {'error': 'conflict'}, 409);
+          }
+          rows[id] = {'memo': memo, 'sortIndex': body['sortIndex']};
+          return jsonResponse(rows[id]!, 200);
+        }),
+      );
+
+      await store.loadMemos();
+      offline = true;
+      expect(
+        await store.saveChanges(changed: const [], order: ['b', 'c', 'a']),
+        isFalse,
+      );
+      offline = false;
+      final opened = store.visible.singleWhere((memo) => memo.id == 'a');
+      final token = store.beginEdit(opened);
+      rows['a'] = row('a', '다른 기기 글', 1, at: otherAt);
+      final reload = store.loadMemos();
+      await entered.future;
+      holdPuts = false;
+      final save = store.saveChanges(
+        changed: [
+          opened.copyWith(
+            content: '원본 이어서',
+            updatedAt: DateTime.utc(2026, 12, 15, 5),
+          ),
+        ],
+      );
+      hold.complete();
+      await reload;
+      await save;
+      store.endEdit(token);
+      expect((rows['a']!['memo'] as Map)['content'], '다른 기기 글');
+      expect(
+        rows.values.any((entry) {
+          final text = (entry['memo'] as Map)['content'] as String;
+          return text.contains('원본 이어서') &&
+              text.contains(WebMemoStore.conflictMarker);
+        }),
+        isTrue,
+      );
+      expect(notices, contains(WebNoticeKind.conflict));
     });
   });
 }

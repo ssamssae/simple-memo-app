@@ -444,6 +444,7 @@ class WebMemoStore {
     if (seen == null) return;
     _pendingRemovals[id] = _Removal(
       memo: seen,
+      base: pending?.baseUpdatedAt,
       trashUnsent: seen.deletedAt != null && (row == null || !row.inTrash),
     );
   }
@@ -827,7 +828,7 @@ class WebMemoStore {
       _pending.remove(id);
       return;
     }
-    if (!echoed) return;
+    if (!echoed || pending.baseUpdatedAt != sentBase) return;
     pending.baseUpdatedAt = row.updatedAt;
     pending.baseline = _baseline(row);
     if (_sameAsRow(pending.memo) ||
@@ -964,7 +965,7 @@ class WebMemoStore {
       _pendingRemovals.remove(id);
       return _RemovalOutcome.done;
     }
-    if (_textDiffersMemo(removal.memo, Memo.fromJson(row.raw))) {
+    if (!_removalMatches(removal, row)) {
       _pendingRemovals.remove(id);
       return _RemovalOutcome.abandoned;
     }
@@ -993,12 +994,17 @@ class WebMemoStore {
       _pendingRemovals.remove(id);
       return _RemovalOutcome.done;
     }
-    if (!updated.inTrash ||
-        _textDiffersMemo(removal.memo, Memo.fromJson(updated.raw))) {
+    if (!updated.inTrash || !_removalMatches(removal, updated)) {
       _pendingRemovals.remove(id);
       return _RemovalOutcome.abandoned;
     }
     return _finishDelete(updated);
+  }
+
+  /// 행의 글이 지울 때 본 글이거나, 행이 안 간 내 글의 기준 그대로면 지워도 된다.
+  bool _removalMatches(_Removal removal, _Row row) {
+    if (!_textDiffersMemo(removal.memo, Memo.fromJson(row.raw))) return true;
+    return removal.base != null && removal.base == row.updatedAt;
   }
 
   /// 행의 글은 그대로 두고 휴지통 표시만 얹는다. 409 면 다시 보내지 않는다.
@@ -1471,9 +1477,12 @@ class _Pin {
 }
 
 class _Removal {
-  const _Removal({required this.memo, required this.trashUnsent});
+  const _Removal({required this.memo, required this.trashUnsent, this.base});
 
   final Memo memo;
+
+  /// 안 간 변경이 있던 메모를 지웠으면 그 변경의 기준 updatedAt.
+  final String? base;
   final bool trashUnsent;
 }
 
