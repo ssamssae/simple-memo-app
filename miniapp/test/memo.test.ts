@@ -83,6 +83,26 @@ test("휴지통: 옮기기·되살리기(deletedAt 칸 빠짐)·완전히 지우
   assert.deepEqual(emptyTrash(before).map((m) => isTrashed(m)), [false, false, false]);
 });
 
+const groupCount = (rows: MemoRecord[], query: string): number => {
+  const { favorites, others } = activeGroups(rows, query);
+  return favorites.length + others.length;
+};
+
+test("검색: 풀어 쓴 한글(NFD)과 보통 한글(NFC)을 같은 낱말로 센다", () => {
+  const nfc = "한글메모".normalize("NFC");
+  const nfd = "한글메모".normalize("NFD");
+  assert.equal(nfc.length, 4);
+  assert.equal(nfd.length, 10);
+  const storedNfd: MemoRecord[] = [{ id: "nfd", content: nfd }];
+  const storedNfc: MemoRecord[] = [{ id: "nfc", content: nfc }];
+  assert.equal(groupCount(storedNfd, nfc), 1);
+  assert.equal(groupCount(storedNfc, nfd), 1);
+  assert.equal(groupCount([{ id: "en", content: "Memo" }], "memo"), 1);
+  assert.equal(groupCount(storedNfc, "없는낱말"), 0);
+  assert.equal(storedNfd[0].content, nfd);
+  assert.equal(activeGroups(storedNfd, nfc).others[0].content, nfd);
+});
+
 test("날짜 표시: 오늘·어제·올해·다른 해, 쓰기 화면 시각", () => {
   const now = new Date(2026, 11, 1, 9, 0);
   assert.equal(dateLabel("2026-12-01T00:10:00.000", now), "오늘");

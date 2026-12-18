@@ -87,10 +87,12 @@ export function stampLabel(value: unknown): string {
 
 // 휴지통 밖 메모: 즐겨찾기 먼저, 각 묶음은 최근 고친 순.
 export function activeGroups(memos: MemoRecord[], query = ""): { favorites: MemoRecord[]; others: MemoRecord[] } {
-  const q = query.trim().toLowerCase();
+  // 견줄 때만 NFC로 맞춘다. 맥에서 붙여 넣은 풀어 쓴 한글(NFD)도 보통 자판(NFC) 낱말로 찾게 하고, 저장된 글은 그대로 둔다.
+  const fold = (value: string) => value.normalize("NFC").toLowerCase();
+  const q = fold(query.trim());
   const active = memos
     .filter((m) => !isTrashed(m))
-    .filter((m) => q === "" || (typeof m.content === "string" && m.content.toLowerCase().includes(q)))
+    .filter((m) => q === "" || (typeof m.content === "string" && fold(m.content).includes(q)))
     .sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
   return { favorites: active.filter((m) => m.isFavorite === true), others: active.filter((m) => m.isFavorite !== true) };
 }
