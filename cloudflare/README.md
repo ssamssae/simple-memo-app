@@ -1,6 +1,6 @@
 # 메모요 웹 서버
 
-폰 앱과 동기화하지 않는 웹 메모 서버다. 대종님 한 명만 쓴다. 사진은 올린다. 오프라인 편집은 없다. 주소는 `memo.kangdaejong.com`이다. 비용은 Cloudflare 무료 요금제 안에서 유지한다.
+폰 앱과 동기화하지 않는 웹 메모 서버다. 대종님 한 명만 쓴다. 웹은 글만 쓴다(사진 API 는 남아 있으나 화면에서 안 씀). 오프라인 편집은 없다. 주소는 `memo.kangdaejong.com`이다. 비용은 Cloudflare 무료 요금제 안에서 유지한다.
 
 이 폴더는 코드와 로컬 시험까지다. 배포하지 않는다.
 
@@ -68,6 +68,53 @@ node --test
 ```
 
 이 명령을 `cloudflare/`에서 실행한다. 확인한 Node는 v24.15.0이다. 더 오래된 Node는 미확인이다.
+
+## 배포
+
+이 PR은 아래를 실행하지 않는다. 실제 배포는 사람이 한다. `wrangler.toml`의 `REPLACE_ME`는 저장소에 실제 값으로 바꾸지 않는다.
+
+1. Cloudflare 무료 요금제에서 D1 데이터베이스와 KV 네임스페이스를 만든다. D1 바인딩 이름은 `DB`, KV 바인딩 이름은 `PHOTOS`다.
+2. `schema.sql`을 원격 D1에 적용한다.
+
+```bash
+npx wrangler d1 execute <DB> --remote --file=schema.sql
+```
+
+3. Pages 환경값 5개를 넣는다. `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ALLOWED_EMAIL`, `DB`, `PHOTOS`.
+4. Cloudflare Access에서 애플리케이션을 만든다. 허용 메일은 한 개다. AUD를 복사해 `ACCESS_AUD`에 넣는다.
+5. 저장소 루트에서 웹 화면을 빌드해 `cloudflare/public/`에 넣는다.
+
+```bash
+bash cloudflare/tools/build_web.sh
+```
+
+6. Pages에 올린다.
+
+```bash
+npx wrangler pages deploy public --project-name=<이름>
+```
+
+이 명령은 `cloudflare/`에서 실행한다. Pages 프로젝트 루트는 `cloudflare/`다.
+7. `memo.kangdaejong.com`을 그 Pages 프로젝트에 연결한다.
+
+## 백업 가져오기
+
+이 PR은 아래를 실행하지 않는다. 실제 가져오기는 사람이 한다. 도구는 메모 내용을 찍지 않고 개수만 찍는다. 사진은 넣지 않는다.
+
+1. 아이폰 백업 zip을 푼다. 안에 `memos.json`이 있다.
+2. SQL 파일을 만든다. `cloudflare/`에서 실행한다.
+
+```bash
+node tools/backup_to_sql.mjs <memos.json 경로> <출력.sql>
+```
+
+한 메모는 `INSERT OR IGNORE` 한 줄이다. 다시 넣어도 이미 있는 메모를 덮지 않는다. 필수 키(`id`, `content`, `isFavorite`, `createdAt`, `updatedAt`)가 없거나 JSON이 2,000,000바이트를 넘으면 건너뛴다. `json`·`updated_at`·`deleted_at`은 서버 PUT과 같다. `sort_index`는 `memos.json` 배열 순서대로 1부터 붙인다. 웹 화면은 `sort_index` 오름차순으로 읽으므로 폰 앱 목록과 같은 순서가 된다. 옛 백업의 `todos.json`은 이 도구가 읽지 않는다.
+
+3. 원격 D1에 넣는다.
+
+```bash
+npx wrangler d1 execute <DB> --remote --file <sql>
+```
 
 ## 사람이 할 배포 순서
 
