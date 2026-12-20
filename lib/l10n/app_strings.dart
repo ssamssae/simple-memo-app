@@ -1,20 +1,24 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import '../features/memos/services/mini_lm_model_manifest.dart';
 import '../services/settings_service.dart';
 
 class AppStrings {
-  const AppStrings._(this.languageCode);
+  const AppStrings._(this.languageCode, {this.isWeb = kIsWeb});
 
   final String languageCode;
+
+  /// 웹판(memo.kangdaejong.com)은 메모를 서버(D1)에 저장한다(T-261220-121).
+  final bool isWeb;
 
   static const supportedLanguageCodes = ['ko', 'en'];
 
   static AppStrings of(BuildContext context) =>
       fromCode(SettingsService.instance.languageCode.value);
 
-  static AppStrings fromCode(String code) =>
-      code == 'en' ? const AppStrings._('en') : const AppStrings._('ko');
+  static AppStrings fromCode(String code, {bool isWeb = kIsWeb}) =>
+      AppStrings._(code == 'en' ? 'en' : 'ko', isWeb: isWeb);
 
   bool get isEnglish => languageCode == 'en';
 
@@ -100,9 +104,13 @@ class AppStrings {
       isEnglish ? 'Start with Memoyo' : '메모요 시작하기';
   String get onboardingQuickTitle =>
       isEnglish ? 'Capture notes quickly' : '빠르게 메모';
-  String get onboardingQuickBody => isEnglish
-      ? 'Open the New tab, write, and save. Your notes stay on this device.'
-      : '새메모 탭에서 바로 쓰고 저장하세요. 메모는 이 기기에 보관됩니다.';
+  String get onboardingQuickBody => isWeb
+      ? (isEnglish
+          ? 'Open the New tab, write, and save. On the web, your notes are stored on the server.'
+          : '새메모 탭에서 바로 쓰고 저장하세요. 웹판 메모는 서버에 보관됩니다.')
+      : (isEnglish
+          ? 'Open the New tab, write, and save. Your notes stay on this device.'
+          : '새메모 탭에서 바로 쓰고 저장하세요. 메모는 이 기기에 보관됩니다.');
   String get onboardingFindTitle => isEnglish ? 'Find and organize' : '찾고 정리하기';
   String get onboardingFindBody => isEnglish
       ? 'Search notes, mark favorites, and use Trash when you need to recover deleted notes.'
@@ -118,9 +126,13 @@ class AppStrings {
 
   String get helpStorageQuestion =>
       isEnglish ? 'Where are my notes stored?' : '메모는 어디에 저장되나요?';
-  String get helpStorageAnswer => isEnglish
-      ? 'Notes are stored locally on your device. If you use Drive backup, the backup file is saved to your own Google Drive.'
-      : '메모는 기본적으로 이 기기에 저장됩니다. Drive 백업을 사용하면 백업 파일은 본인 Google Drive에 저장됩니다.';
+  String get helpStorageAnswer => isWeb
+      ? (isEnglish
+          ? 'On the web, notes are stored on the server, not on this device.'
+          : '웹판 메모는 이 기기가 아니라 서버에 저장됩니다.')
+      : (isEnglish
+          ? 'Notes are stored locally on your device. If you use Drive backup, the backup file is saved to your own Google Drive.'
+          : '메모는 기본적으로 이 기기에 저장됩니다. Drive 백업을 사용하면 백업 파일은 본인 Google Drive에 저장됩니다.');
   String get helpBackupQuestion =>
       isEnglish ? 'How do I back up notes?' : '백업은 어떻게 하나요?';
   String get helpBackupAnswer => isEnglish
