@@ -1,20 +1,23 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { Migration, NavigationBar, Storage as AitStorage } from "@apps-in-toss/web-framework";
-import { TDSMobileAITProvider } from "@toss/tds-mobile-ait";
+import { Migration, NavigationBar, SafeArea, Storage as AitStorage } from "@apps-in-toss/web-framework";
 import App from "./App.tsx";
-import { BRAND_PRIMARY } from "./brand.ts";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { MemosProvider } from "./memos-context.tsx";
 import { runOriginStorageMigration } from "./origin-migration-core.js";
 import type { AsyncKV } from "./store.ts";
+import { bindKeyboard, bindSafeBottom } from "./viewport.ts";
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+import "./brand/tokens.css";
 import "./styles.css";
 
 // 토스 안에서 열렸는지: 미니앱 주소(…apps.tossmini.com)와 토스 웹뷰 다리(ReactNativeWebView).
 // 옛 판 T-260913-005 가 아이폰에서 확인한 조건과 같다 — 다리가 있으면 토스 저장소(Storage)를 쓴다.
+// 테란 앱에서는 MiniAppHost 가 그 다리다. 거기서는 Storage 가 테란의 저장 칸(mb/memoyo/memos)으로 이어진다(app-in-minusbeta bridge/).
 const AIT_HOST = /(^|\.)(?:private-)?apps\.tossmini\.com$/;
 const inTossHost = AIT_HOST.test(location.hostname);
-const hasBridge = typeof window !== "undefined" && (window as { ReactNativeWebView?: unknown }).ReactNativeWebView != null;
+const bridges = window as { ReactNativeWebView?: unknown; MiniAppHost?: { postMessage?: unknown } };
+const hasBridge = bridges.ReactNativeWebView != null || bridges.MiniAppHost?.postMessage != null;
 
 function localOrNull(): Storage | null {
   try { return window.localStorage; } catch { return null; }
@@ -40,15 +43,16 @@ async function prepareStorage(): Promise<string | null> {
 // 토스 내비게이션 바: 밝은 테마 + 뒤로가기 단추(앱 안에는 뒤로가기 단추를 만들지 않는다). 옛 토스앱·개발 환경에서 던져도 그대로 간다.
 try { void NavigationBar.setOptions({ theme: "light", withBackButton: true }).catch(() => {}); } catch { /* 그대로 */ }
 
+bindSafeBottom(SafeArea);
+bindKeyboard(window);
+
 const blocked = await prepareStorage();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <TDSMobileAITProvider brandPrimaryColor={BRAND_PRIMARY}>
-      <ErrorBoundary>
-        <MemosProvider native={native} local={localOrNull()} blocked={blocked}>
-          <App />
-        </MemosProvider>
-      </ErrorBoundary>
-    </TDSMobileAITProvider>
+    <ErrorBoundary>
+      <MemosProvider native={native} local={localOrNull()} blocked={blocked}>
+        <App />
+      </MemosProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

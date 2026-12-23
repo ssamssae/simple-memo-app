@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
   render(): ReactNode {
     if (!this.state.failed) return this.props.children;
     return (
-      <main className="screen">
+      <main className="mb-shell page">
         <p role="alert">{ERRORS.render}</p>
       </main>
     );

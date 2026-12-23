@@ -1,7 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, FixedBottomCTA, Paragraph } from "@toss/tds-mobile";
-import { colors } from "@toss/tds-colors";
-import { BRAND_PRIMARY } from "../brand.ts";
 import { createMemo, findMemo, isTrashed, moveToTrash, newId, restore, stampLabel, updateContent, type MemoRecord } from "../memo.ts";
 import { useMemos } from "../memos-context.tsx";
 import { back, navigate } from "../route.ts";
@@ -26,16 +23,18 @@ export function EditScreen({ memos, id }: { memos: MemoRecord[]; id: string | nu
     const value = pending.current;
     pending.current = null;
     if (value === null) return;
+    let done: Promise<boolean>;
     if (memoId.current === null) {
       if (value.trim() === "") return;
       const fresh = newId();
       memoId.current = fresh;
-      commit((all) => createMemo(all, fresh, value, new Date()));
+      done = commit((all) => createMemo(all, fresh, value, new Date()));
     } else {
       const target = memoId.current;
-      commit((all) => updateContent(all, target, value, new Date()));
+      done = commit((all) => updateContent(all, target, value, new Date()));
     }
-    setSaved(true);
+    // 저장이 끝난 뒤에만 「저장됨」. 그사이 더 적었으면 다음 저장이 말한다.
+    void done.then((ok) => { if (ok && pending.current === null) setSaved(true); });
   };
   const flushRef = useRef(flush);
   flushRef.current = flush;
@@ -56,8 +55,8 @@ export function EditScreen({ memos, id }: { memos: MemoRecord[]; id: string | nu
   if (id && !existing) {
     return (
       <div className="state-center">
-        <Paragraph typography="t5" color={colors.grey700}>이 메모를 찾지 못했어요.</Paragraph>
-        <Button size="medium" variant="weak" onClick={() => navigate({ name: "list" }, { replace: true })}>목록으로</Button>
+        <p className="lead">이 메모를 찾지 못했어요.</p>
+        <button type="button" className="mb-btn mb-btn--secondary" onClick={() => navigate({ name: "list" }, { replace: true })}>목록으로</button>
       </div>
     );
   }
@@ -84,14 +83,12 @@ export function EditScreen({ memos, id }: { memos: MemoRecord[]; id: string | nu
   };
 
   return (
-    <>
-      <div className="edit-meta">
-        <Paragraph typography="t7" color={colors.grey500} fontWeight="semibold">
-          {stamp || "새 메모"}
-          {saved && current ? <span className="edit-saved" style={{ color: BRAND_PRIMARY }}>✓ 저장됨</span> : null}
-          {trashed ? <span className="edit-saved">· 휴지통에 있는 메모</span> : null}
-        </Paragraph>
-      </div>
+    <div className="edit">
+      <p className="edit-meta">
+        <span>{stamp || "새 메모"}</span>
+        {saved && current ? <span className="edit-saved">✓ 저장됨</span> : null}
+        {trashed ? <span>· 휴지통에 있는 메모</span> : null}
+      </p>
       <textarea
         ref={area}
         className="edit-area"
@@ -101,10 +98,10 @@ export function EditScreen({ memos, id }: { memos: MemoRecord[]; id: string | nu
         placeholder="떠오른 생각을 적어 보세요"
         aria-label="메모 내용"
       />
-      <FixedBottomCTA.Double
-        leftButton={<Button variant="weak" color="dark" onClick={toTrash} disabled={memoId.current === null && text.trim() === ""}>휴지통</Button>}
-        rightButton={<Button onClick={() => { flush(); back(); }}>다 썼어요</Button>}
-      />
-    </>
+      <div className="bar">
+        <button type="button" className="mb-btn mb-btn--secondary" onClick={toTrash} disabled={memoId.current === null && text.trim() === ""}>휴지통</button>
+        <button type="button" className="mb-btn mb-btn--primary" onClick={() => { flush(); back(); }}>다 썼어요</button>
+      </div>
+    </div>
   );
 }

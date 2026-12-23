@@ -32,3 +32,14 @@ export function back(): void {
   if ((history.state as { inApp?: boolean } | null)?.inApp) history.back();
   else navigate({ name: "list" }, { replace: true });
 }
+
+// 화면 위에 뜬 창을 뒤로 가기로 닫게 한다: 기록에 한 칸을 더해 두고, 뒤로 오면 onBack 을 부른다.
+// 창을 단추로 닫을 때는 돌려받은 함수를 불러 더한 칸을 되돌린다.
+export function pushLayer(onBack: () => void): () => void {
+  history.pushState({ inApp: true }, "", location.href);
+  window.addEventListener("popstate", onBack, { once: true });
+  return () => {
+    window.removeEventListener("popstate", onBack);
+    history.back();
+  };
+}

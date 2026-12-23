@@ -1,0 +1,4 @@
+# 외부 라이선스 원문은 글자 그대로 둔다 — 원문 안의 줄 끝 공백을 git diff --check 가 오류로 보지 않게 한다.
+public/licenses/*.txt -whitespace
+# 공용 톤 고정본은 바이트 그대로 둔다 — SOURCE.md 의 sha256 이 줄 끝 변환(core.autocrlf)에 흔들리지 않게 한다.
+src/brand/tokens.css -text
