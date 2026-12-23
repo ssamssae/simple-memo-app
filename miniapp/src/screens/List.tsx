@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { FixedBottomCTA, List, ListHeader, ListRow, Paragraph, SearchField, TextButton } from "@toss/tds-mobile";
-import { colors } from "@toss/tds-colors";
-import { BRAND_PRIMARY } from "../brand.ts";
+import { SearchBox } from "../components/SearchBox.tsx";
+import { Star } from "../components/Star.tsx";
+import { HostActions } from "../host-actions.tsx";
 import { activeCount, activeGroups, dateLabel, firstLine, preview, toggleFavorite, type MemoRecord } from "../memo.ts";
 import { useMemos } from "../memos-context.tsx";
 import { navigate } from "../route.ts";
-import { Star } from "../components/Star.tsx";
 
 // 목록(시안 1번): 「메모 N개」·휴지통 · 검색 칸 · 즐겨찾기/메모 묶음 · 아래 「새 메모 쓰기」.
 // 메모가 하나도 없으면 처음 화면(시안 3번).
@@ -21,50 +20,50 @@ export function ListScreen({ memos }: { memos: MemoRecord[] }) {
   const row = (memo: MemoRecord) => {
     const sub = [dateLabel(memo.updatedAt, now), preview(memo)].filter((s) => s !== "").join(" · ");
     return (
-      <ListRow
-        key={memo.id}
-        onClick={() => navigate({ name: "memo", id: memo.id })}
-        contents={<ListRow.Texts type="2RowTypeA" top={firstLine(memo)} bottom={sub || " "} />}
-        right={
-          <button
-            type="button"
-            className="star-button"
-            aria-label={memo.isFavorite ? "즐겨찾기 빼기" : "즐겨찾기"}
-            aria-pressed={memo.isFavorite === true}
-            onClick={(event) => { event.stopPropagation(); commit((all) => toggleFavorite(all, memo.id)); }}
-          >
-            <Star on={memo.isFavorite === true} />
-          </button>
-        }
-      />
+      <li key={memo.id} className="row">
+        <button type="button" className="row-open" onClick={() => navigate({ name: "memo", id: memo.id })}>
+          <span className="row-title">{firstLine(memo)}</span>
+          {sub ? <span className="row-sub">{sub}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="star-button"
+          aria-label={memo.isFavorite ? "즐겨찾기 빼기" : "즐겨찾기"}
+          aria-pressed={memo.isFavorite === true}
+          onClick={() => commit((all) => toggleFavorite(all, memo.id))}
+        >
+          <Star on={memo.isFavorite === true} />
+        </button>
+      </li>
     );
   };
 
   return (
     <>
       <div className="list-top">
-        <Paragraph typography="t3" fontWeight="bold" color={colors.grey900}>메모 {count}개</Paragraph>
-        <TextButton size="medium" color={colors.grey600} onClick={() => navigate({ name: "trash" })}>휴지통</TextButton>
+        <h1 className="title">메모 {count}개</h1>
+        <div className="list-actions">
+          <HostActions />
+          <button type="button" className="mb-link quiet" onClick={() => navigate({ name: "trash" })}>휴지통</button>
+        </div>
       </div>
-      <div className="search-wrap">
-        <SearchField placeholder="메모 검색" value={query} onChange={(e) => setQuery(e.target.value)} onDeleteClick={() => setQuery("")} aria-label="메모 검색" />
-      </div>
-      {favorites.length === 0 && others.length === 0 ? (
-        <Paragraph typography="t6" color={colors.grey600} className="search-empty">「{query.trim()}」 들어간 메모가 없어요</Paragraph>
-      ) : null}
+      <SearchBox value={query} onChange={setQuery} />
+      {favorites.length === 0 && others.length === 0 ? <p className="lead search-empty">「{query.trim()}」 들어간 메모가 없어요</p> : null}
       {favorites.length > 0 ? (
         <>
-          <ListHeader title={<ListHeader.TitleParagraph typography="t7" fontWeight="medium" color={colors.grey600}>즐겨찾기</ListHeader.TitleParagraph>} />
-          <List>{favorites.map(row)}</List>
+          <h2 className="group-title">즐겨찾기</h2>
+          <ul className="rows">{favorites.map(row)}</ul>
         </>
       ) : null}
       {others.length > 0 ? (
         <>
-          {favorites.length > 0 ? <ListHeader title={<ListHeader.TitleParagraph typography="t7" fontWeight="medium" color={colors.grey600}>메모</ListHeader.TitleParagraph>} /> : null}
-          <List>{others.map(row)}</List>
+          {favorites.length > 0 ? <h2 className="group-title">메모</h2> : null}
+          <ul className="rows">{others.map(row)}</ul>
         </>
       ) : null}
-      <FixedBottomCTA onClick={() => navigate({ name: "new" })}>새 메모 쓰기</FixedBottomCTA>
+      <div className="bar">
+        <button type="button" className="mb-btn mb-btn--primary" onClick={() => navigate({ name: "new" })}>새 메모 쓰기</button>
+      </div>
     </>
   );
 }
@@ -74,12 +73,17 @@ function EmptyScreen({ hasTrash }: { hasTrash: boolean }) {
   return (
     <>
       <div className="empty">
-        <div className="empty-badge" style={{ color: BRAND_PRIMARY }} aria-hidden="true">메</div>
-        <Paragraph typography="t3" fontWeight="bold" color={colors.grey900} textAlign="center">떠오른 생각,<br />바로 적어 두세요</Paragraph>
-        <Paragraph typography="t5" color={colors.grey700} textAlign="center" className="empty-sub">제목 없이 적어도 돼요.<br />첫 줄이 메모 이름이 돼요.</Paragraph>
-        {hasTrash ? <TextButton size="medium" color={colors.grey600} onClick={() => navigate({ name: "trash" })}>휴지통 보기</TextButton> : null}
+        <div className="empty-badge" aria-hidden="true">메</div>
+        <h1 className="title">떠오른 생각,<br />바로 적어 두세요</h1>
+        <p className="lead">제목 없이 적어도 돼요.<br />첫 줄이 메모 이름이 돼요.</p>
+        <div className="list-actions">
+          <HostActions />
+          {hasTrash ? <button type="button" className="mb-link quiet" onClick={() => navigate({ name: "trash" })}>휴지통 보기</button> : null}
+        </div>
       </div>
-      <FixedBottomCTA onClick={() => navigate({ name: "new" })}>첫 메모 쓰기</FixedBottomCTA>
+      <div className="bar">
+        <button type="button" className="mb-btn mb-btn--primary" onClick={() => navigate({ name: "new" })}>첫 메모 쓰기</button>
+      </div>
     </>
   );
 }

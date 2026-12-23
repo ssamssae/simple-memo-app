@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
-import { Button, Loader, Paragraph, useWebToast } from "@toss/tds-mobile";
-import { colors } from "@toss/tds-colors";
+import { useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
+import { Notices } from "./components/Notices.tsx";
 import { useMemos } from "./memos-context.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { EditScreen } from "./screens/Edit.tsx";
@@ -32,17 +31,6 @@ function failedText(reason: string): string {
   return "메모를 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.";
 }
 
-// 화면 아래 알림(되돌리기 단추 포함). 앱 맨 위에 있어서 화면이 바뀌어도 남는다.
-function Notices() {
-  const { notice } = useMemos();
-  const { openToast } = useWebToast();
-  useEffect(() => {
-    if (!notice) return;
-    openToast(notice.text, { higherThanCTA: true, ...(notice.undo ? { button: { text: "되돌리기", onClick: notice.undo } } : {}) });
-  }, [notice]); // eslint-disable-line react-hooks/exhaustive-deps
-  return null;
-}
-
 export default function App() {
   const { state, reload } = useMemos();
   const hash = useSyncExternalStore(subscribeHash, currentHash);
@@ -51,12 +39,12 @@ export default function App() {
 
   let body: ReactNode;
   if (state.status === "loading") {
-    body = <div className="state-center"><Loader /></div>;
+    body = <div className="state-center"><p className="lead loading">메모를 불러오고 있어요</p></div>;
   } else if (state.status === "failed") {
     body = (
       <div className="state-center" role="alert">
-        <Paragraph typography="t5" color={colors.grey700} textAlign="center">{failedText(state.reason)}</Paragraph>
-        <Button size="medium" variant="weak" onClick={reload}>다시 불러오기</Button>
+        <p className="lead">{failedText(state.reason)}</p>
+        <button type="button" className="mb-btn mb-btn--secondary" onClick={reload}>다시 불러오기</button>
       </div>
     );
   } else {
@@ -66,7 +54,7 @@ export default function App() {
   }
   return (
     <>
-      <main className="screen">{body}</main>
+      <main className="mb-shell page">{body}</main>
       <Notices />
     </>
   );

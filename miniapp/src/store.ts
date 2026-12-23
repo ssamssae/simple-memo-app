@@ -64,11 +64,11 @@ export async function saveMemos(native: AsyncKV | null, local: SyncKV | null, me
   local.setItem(STORAGE_KEY, raw);
 }
 
-// 저장을 한 줄로 세운다 — 앞 저장이 끝난 뒤 다음 저장을 한다(늦게 끝난 옛 목록이 새 목록을 덮지 않게). 실패는 onError 로 알린다.
-export function createSaver(save: (memos: MemoRecord[]) => Promise<void>, onError: () => void): (memos: MemoRecord[]) => Promise<void> {
-  let chain: Promise<void> = Promise.resolve();
+// 저장을 한 줄로 세운다 — 앞 저장이 끝난 뒤 다음 저장을 한다(늦게 끝난 옛 목록이 새 목록을 덮지 않게). 실패는 onError 로 알리고 false 를 준다.
+export function createSaver(save: (memos: MemoRecord[]) => Promise<void>, onError: () => void): (memos: MemoRecord[]) => Promise<boolean> {
+  let chain: Promise<boolean> = Promise.resolve(true);
   return (memos) => {
-    chain = chain.then(() => save(memos)).catch(() => onError());
+    chain = chain.then(() => save(memos)).then(() => true, () => { onError(); return false; });
     return chain;
   };
 }

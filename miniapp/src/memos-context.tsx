@@ -12,8 +12,8 @@ export type Notice = { id: number; text: string; undo?: () => void };
 
 type MemosValue = {
   state: MemosState;
-  // 목록을 바꾸고 저장한다. 읽기 전·읽기 실패 때는 아무것도 안 한다(덮어쓰기 방지).
-  commit: (change: (memos: MemoRecord[]) => MemoRecord[]) => void;
+  // 목록을 바꾸고 저장한다. 저장까지 됐으면 true. 읽기 전·읽기 실패 때는 아무것도 안 한다(덮어쓰기 방지).
+  commit: (change: (memos: MemoRecord[]) => MemoRecord[]) => Promise<boolean>;
   reload: () => void;
   notice: Notice | null;
   notify: (text: string, undo?: () => void) => void;
@@ -61,12 +61,12 @@ export function MemosProvider({ native, local, blocked, children }: { native: As
 
   const commit = useCallback((change: (memos: MemoRecord[]) => MemoRecord[]) => {
     const before = current.current;
-    if (!before) return;
+    if (!before) return Promise.resolve(false);
     const next = change(before);
-    if (next === before) return;
+    if (next === before) return Promise.resolve(true);
     current.current = next;
     setState({ status: "ready", memos: next });
-    void save(next);
+    return save(next);
   }, [save]);
 
   const value = useMemo<MemosValue>(() => ({ state, commit, reload, notice, notify }), [state, commit, reload, notice, notify]);
