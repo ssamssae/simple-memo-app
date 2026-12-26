@@ -5,6 +5,7 @@ import { HostActions } from "../host-actions.tsx";
 import { activeCount, activeGroups, dateLabel, firstLine, preview, toggleFavorite, type MemoRecord } from "../memo.ts";
 import { useMemos } from "../memos-context.tsx";
 import { navigate } from "../route.ts";
+import { useToday } from "../today.ts";
 
 // 목록(시안 1번): 「메모 N개」·휴지통 · 검색 칸 · 즐겨찾기/메모 묶음 · 아래 「새 메모 쓰기」.
 // 메모가 하나도 없으면 처음 화면(시안 3번).
@@ -12,13 +13,13 @@ export function ListScreen({ memos }: { memos: MemoRecord[] }) {
   const { commit } = useMemos();
   const [query, setQuery] = useState("");
   const count = activeCount(memos);
-  const now = new Date();
+  const today = useToday();
 
   if (count === 0 && query === "") return <EmptyScreen hasTrash={memos.length > 0} />;
 
   const { favorites, others } = activeGroups(memos, query);
   const row = (memo: MemoRecord) => {
-    const sub = [dateLabel(memo.updatedAt, now), preview(memo)].filter((s) => s !== "").join(" · ");
+    const sub = [dateLabel(memo.updatedAt, today), preview(memo)].filter((s) => s !== "").join(" · ");
     return (
       <li key={memo.id} className="row">
         <button type="button" className="row-open" onClick={() => navigate({ name: "memo", id: memo.id })}>
